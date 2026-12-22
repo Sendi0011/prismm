@@ -110,54 +110,6 @@ export default function ContractOverview({
           }`}
         />
       )}
-      {info.lastModifiedLedgerSeq !== undefined && (
-        <DetailRow
-          label="Executable"
-          value={
-            info.executable === "wasm"
-              ? "WASM contract"
-              : "Stellar Asset Contract"
-          }
-        />
-        {info.assetDetails && (
-          <>
-            {info.assetDetails.name && (
-              <DetailRow label="Name" value={info.assetDetails.name} />
-            )}
-            {info.assetDetails.symbol && (
-              <DetailRow label="Symbol" value={info.assetDetails.symbol} />
-            )}
-            {info.assetDetails.decimals !== undefined && (
-              <DetailRow
-                label="Decimals"
-                value={String(info.assetDetails.decimals)}
-              />
-            )}
-            {assetIssuer && (
-              <DetailRow
-                label="Issuer"
-                value={assetIssuer}
-                mono
-                link={`/account/${assetIssuer}`}
-              />
-            )}
-          </>
-        )}
-        {info.wasmHash && (
-          <DetailRow label="WASM Hash" value={info.wasmHash} mono />
-        )}
-        {wasm && (
-          <DetailRow
-            label="WASM Size"
-            value={`${formatNumber(wasm.size)} bytes`}
-          />
-        )}
-        {info.liveUntilLedgerSeq !== undefined && (
-          <DetailRow
-            label="Live Until Ledger"
-            value={`#${formatNumber(info.liveUntilLedgerSeq)}`}
-          />
-        )}
         {info.lastModifiedLedgerSeq !== undefined && (
           <DetailRow
             label="Last Modified Ledger"
@@ -179,7 +131,6 @@ export default function ContractOverview({
             link={`/ledger/${info.deploymentLedger}`}
           />
         )}
-      </dl>
 
       {wasmUpgrades.length > 0 && (
         <div className="pt-2">
