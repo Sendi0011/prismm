@@ -1,7 +1,13 @@
 "use server";
 
 import { headers } from "next/headers";
-import { coerceArgInput, decodeAnyXdr, type XdrDecodeResult } from "./xdr";
+import {
+  coerceArgInput,
+  decodeAnyXdr,
+  encodeScVal,
+  type EncodedScValResult,
+  type XdrDecodeResult,
+} from "./xdr";
 import {
   lookupStorageEntry,
   parseStorageKeyInput,
@@ -57,7 +63,7 @@ export async function decodeXdrAction(
   // No route mirrors this action, so it gets the default per-scope limit.
   const limited = await rateLimitAction(headers(), { scope: "xdr-decode" });
   if (limited) return { error: limited };
-  if (!input.trim()) return { error: "Paste some base64 XDR to decode." };
+  if (!input.trim()) return { error: "Paste some base64 or hex XDR to decode." };
   if (input.length > XDR_INPUT_LIMIT) {
     return {
       error: `Input too large — maximum is ${XDR_INPUT_LIMIT / 1024} KB of base64.`,
@@ -70,6 +76,50 @@ export async function decodeXdrAction(
         "Not valid XDR of a type Prism recognizes (transaction envelope/result/meta, ledger entry or key, contract spec entry, or ScVal).",
     }
   );
+}
+
+/**
+ * Encode a value as ScVal base64 XDR for its spec type — the encoder side of
+ * /xdr. Mirrors decodeXdrAction's limits so the encode form can't be used to
+ * hammer the server any harder than the decoder can.
+ */
+const SPEC_TYPE_LIMIT = 256;
+
+export async function encodeScValAction(
+  value: string,
+  specType: string,
+  options: {
+    contractId?: string;
+    durability?: "persistent" | "temporary";
+  } = {}
+): Promise<EncodedScValResult | { error: string }> {
+  const limited = await rateLimitAction(headers(), { scope: "xdr-encode" });
+  if (limited) return { error: limited };
+  const type = specType.trim();
+  if (!type) return { error: "Enter the value's spec type, e.g. Vec<U32>." };
+  if (type.length > SPEC_TYPE_LIMIT) {
+    return { error: "Spec type too long." };
+  }
+  if (!value.trim()) return { error: "Enter the value to encode." };
+  if (value.length > XDR_INPUT_LIMIT) {
+    return {
+      error: `Value too large — maximum is ${XDR_INPUT_LIMIT / 1024} KB.`,
+    };
+  }
+  const contractId = options.contractId?.trim();
+  if (contractId && !isContractId(contractId)) {
+    return { error: "Invalid contract ID" };
+  }
+  try {
+    return encodeScVal(value, type, {
+      contractId: contractId || undefined,
+      durability: options.durability,
+    });
+  } catch (err) {
+    return {
+      error: err instanceof Error ? err.message : "Invalid value.",
+    };
+  }
 }
 
 export async function simulateInvocationAction(
