@@ -24,3 +24,30 @@ describe("ContractOverview", () => {
     expect(html).toContain("Instance Live Until Ledger");
   });
 });
+
+describe("ContractOverview XLM balance (#476)", () => {
+  const info: ContractInfo = {
+    executable: "stellar_asset",
+    instanceStorage: [],
+  };
+
+  it("shows the XLM the contract holds", () => {
+    const html = renderToStaticMarkup(
+      createElement(ContractOverview, {
+        info,
+        wasm: null,
+        xlmBalance: BigInt(12_500_000),
+      })
+    );
+    expect(html).toContain("XLM Balance");
+    expect(html).toContain("1.25 XLM");
+  });
+
+  it("shows none when the contract holds no XLM", () => {
+    const html = renderToStaticMarkup(
+      createElement(ContractOverview, { info, wasm: null, xlmBalance: null })
+    );
+    expect(html).toContain("XLM Balance");
+    expect(html).toContain("None");
+  });
+});

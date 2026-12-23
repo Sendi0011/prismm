@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { simulateInvocationAction } from "@/lib/actions";
 import type {
   ContractEventSpec,
@@ -13,6 +13,12 @@ import { formatNumber } from "@/lib/format";
 import AuthorizationTree from "@/components/AuthorizationTree";
 import CopyButton from "@/components/CopyButton";
 import EventLog from "@/components/EventLog";
+import {
+  MAX_SHARED_ARG_LENGTH,
+  buildShareQuery,
+  buildStellarInvokeCommand,
+  parseShareQuery,
+} from "@/lib/invoke-share";
 
 interface Props {
   contractId: string;
@@ -20,6 +26,8 @@ interface Props {
   types?: ContractTypeDef[];
   /** Event declarations from the contract spec, used to label simulated events. */
   eventSpecs?: ContractEventSpec[];
+  /** Network name for the stellar CLI command, e.g. "testnet". */
+  network?: string;
 }
 
 export default function InvokeTool({
@@ -27,6 +35,7 @@ export default function InvokeTool({
   functions,
   types = [],
   eventSpecs = [],
+  network = "testnet",
 }: Props) {
   const [selected, setSelected] = useState(functions[0]?.name ?? "");
   const fn = functions.find((f) => f.name === selected);
@@ -35,12 +44,49 @@ export default function InvokeTool({
   const [result, setResult] = useState<SimulationResult | null>(null);
   const [source, setSource] = useState("");
   const [pending, startTransition] = useTransition();
+  // Page URL without the query, used to build the share link once mounted.
+  const [base, setBase] = useState("");
+
+  // Restore the function and arguments from the URL. This runs after mount so
+  // the server and client render the same markup.
+  useEffect(() => {
+    setBase(`${window.location.origin}${window.location.pathname}`);
+    const { fn: fnName, values: urlValues } = parseShareQuery(
+      window.location.search
+    );
+    const target = functions.find((f) => f.name === fnName);
+    if (!target) return;
+    const restored: Record<string, string> = {};
+    const errors: Record<string, string> = {};
+    for (const input of target.inputs) {
+      const value = urlValues[input.name];
+      if (value === undefined) continue;
+      restored[input.name] = value;
+      const error = validateJsonArg(input.name, value, input.type);
+      if (error) errors[input.name] = error;
+    }
+    setSelected(target.name);
+    setValues(restored);
+    setJsonErrors(errors);
+    // Only the URL present at page load is restored.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  function syncUrl(fnName: string, nextValues: Record<string, string>) {
+    const { query } = buildShareQuery(fnName, nextValues);
+    window.history.replaceState(
+      window.history.state,
+      "",
+      `${window.location.pathname}?${query}`
+    );
+  }
 
   function handleSelect(name: string) {
     setSelected(name);
     setValues({});
     setJsonErrors({});
     setResult(null);
+    syncUrl(name, {});
   }
 
   function validateJsonArg(
@@ -60,6 +106,7 @@ export default function InvokeTool({
 
   function handleArgChange(name: string, value: string, type: string) {
     setValues((v) => ({ ...v, [name]: value }));
+    syncUrl(selected, { ...values, [name]: value });
     const error = validateJsonArg(name, value, type);
     setJsonErrors((e) => {
       if (error) return { ...e, [name]: error };
@@ -80,6 +127,20 @@ export default function InvokeTool({
   }
 
   const hasJsonErrors = Object.keys(jsonErrors).length > 0;
+
+  const share = buildShareQuery(selected, values);
+  const shareUrl = base ? `${base}?${share.query}` : "";
+  const cliCommand = fn
+    ? buildStellarInvokeCommand({
+        contractId,
+        network,
+        fn: fn.name,
+        args: fn.inputs.map((input) => ({
+          name: input.name,
+          value: values[input.name] ?? "",
+        })),
+      })
+    : "";
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -203,6 +264,30 @@ export default function InvokeTool({
           {pending ? "Simulating…" : "Simulate call"}
         </button>
       </form>
+
+      {fn && (
+        <div className="space-y-3 border-t border-prism-border pt-3">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="text-prism-muted">Share this call</span>
+            {shareUrl && <CopyButton value={shareUrl} what="link" />}
+            {share.omitted.length > 0 && (
+              <span className="text-prism-muted">
+                Left out of the link (over {MAX_SHARED_ARG_LENGTH} characters):{" "}
+                {share.omitted.join(", ")}
+              </span>
+            )}
+          </div>
+          <div className="space-y-1">
+            <p className="text-xs text-prism-muted">Stellar CLI</p>
+            <div className="flex items-start gap-2">
+              <pre className="flex-1 break-all whitespace-pre-wrap bg-prism-bg border border-prism-border rounded p-2 text-xs font-mono">
+                {cliCommand}
+              </pre>
+              <CopyButton value={cliCommand} what="CLI command" />
+            </div>
+          </div>
+        </div>
+      )}
 
       {result && (
         <div

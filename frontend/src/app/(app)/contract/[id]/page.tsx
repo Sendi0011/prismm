@@ -5,7 +5,8 @@ import {
   getContractWasmInfo,
   getContractEventsPage,
   getInvocationHistoryPage,
-  getFullStorageEntriesPage,
+  getFullStorageEntries,
+  getContractXlmBalance,
 } from "@/lib/soroban";
 import {
   getIndexedContractsByWasmHash,
@@ -22,18 +23,14 @@ import LiveEventLog from "@/components/LiveEventLog";
 import CopyButton from "@/components/CopyButton";
 import IndexerStatus from "@/components/IndexerStatus";
 import IndexerGapsNotice from "@/components/IndexerGapsNotice";
-import ContractsSharingWasm from "@/components/ContractsSharingWasm";
-import {
-  EVENT_PAGE_SIZE,
-  INVOCATION_PAGE_SIZE,
-  STORAGE_PAGE_SIZE,
-  WASM_SHARE_LIST_LIMIT,
-} from "@/lib/contract-lists";
+import { EVENT_PAGE_SIZE, INVOCATION_PAGE_SIZE } from "@/lib/contract-lists";
+import { config } from "@/lib/config";
 
 export const dynamic = "force-dynamic";
 
 interface Props {
   params: Promise<{ id: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
@@ -52,8 +49,13 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   };
 }
 
-export default async function ContractPage({ params }: Props) {
+export default async function ContractPage({ params, searchParams }: Props) {
   const { id } = await params;
+  const query = await searchParams;
+  const durability = [query.durability]
+    .flat()
+    .filter((d): d is string => typeof d === "string");
+  const keyFilter = typeof query.key === "string" ? query.key : "";
   const contractId = id;
   const contractResult = await getContractInfo(contractId);
   if (contractResult.status === "missing") notFound();
@@ -67,7 +69,7 @@ export default async function ContractPage({ params }: Props) {
     historyGaps,
     indexerCursor,
     wasmUpgrades,
-    wasmSiblings,
+    xlmBalance,
   ] = await Promise.all([
     info?.executable === "wasm"
       ? getContractWasmInfo(contractId, info)
@@ -78,9 +80,7 @@ export default async function ContractPage({ params }: Props) {
     getIndexedGaps(),
     getIndexerCursor(),
     getIndexedWasmUpgrades(contractId),
-    info?.wasmHash
-      ? getIndexedContractsByWasmHash(info.wasmHash, contractId, WASM_SHARE_LIST_LIMIT)
-      : Promise.resolve({ contracts: [], total: 0 }),
+    getContractXlmBalance(contractId),
   ]);
 
   const rpcFallback = !isIndexerConfigured();
@@ -104,6 +104,7 @@ export default async function ContractPage({ params }: Props) {
             lookupUnavailable={lookupUnavailable}
             contractId={contractId}
             wasmUpgrades={wasmUpgrades}
+            xlmBalance={xlmBalance}
           />
         </section>
 
@@ -120,6 +121,7 @@ export default async function ContractPage({ params }: Props) {
               functions={wasm.functions}
               types={wasm.types}
               eventSpecs={wasm.events}
+              network={config.network}
             />
           </section>
         )}
@@ -132,6 +134,8 @@ export default async function ContractPage({ params }: Props) {
             instanceStorage={info?.instanceStorage ?? []}
             fullStorage={fullStorage}
             types={wasm?.types}
+            durability={durability}
+            query={keyFilter}
           />
         </section>
 

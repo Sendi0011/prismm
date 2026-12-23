@@ -1,7 +1,7 @@
 import Link from "next/link";
 import type { ContractInfo, ContractWasmInfo } from "@/types";
 import type { IndexedWasmUpgrade } from "@/lib/indexed-db";
-import { formatNumber } from "@/lib/format";
+import { formatNumber, formatXlmAmount } from "@/lib/format";
 import { storageStateLabel } from "@/lib/storage-state";
 import DetailRow from "@/components/DetailRow";
 import ErrorState from "@/components/ErrorState";
@@ -12,6 +12,8 @@ interface Props {
   lookupUnavailable?: boolean;
   contractId?: string;
   wasmUpgrades?: IndexedWasmUpgrade[];
+  /** XLM the contract holds, in stroops; null when it holds none. Omitted = not shown. */
+  xlmBalance?: bigint | null;
 }
 
 export default function ContractOverview({
@@ -20,6 +22,7 @@ export default function ContractOverview({
   lookupUnavailable = false,
   contractId,
   wasmUpgrades = [],
+  xlmBalance,
 }: Props) {
   if (!info) {
     return (
@@ -70,6 +73,12 @@ export default function ContractOverview({
             />
           )}
         </>
+      )}
+      {xlmBalance !== undefined && (
+        <DetailRow
+          label="XLM Balance"
+          value={xlmBalance === null ? "None" : formatXlmAmount(xlmBalance)}
+        />
       )}
       {info.wasmHash && (
         <DetailRow label="WASM Hash" value={info.wasmHash} mono />
@@ -131,21 +140,6 @@ export default function ContractOverview({
           link={`/ledger/${info.deploymentLedger}`}
         />
       )}
-      {wasm?.build?.env && (
-        <DetailRow
-          label="Protocol Version"
-          value={wasm.build.env.interfaceVersion}
-        />
-      )}
-      {wasm?.build?.meta?.map((entry) => {
-        const label =
-          entry.key === "rssdkver"
-            ? "Soroban SDK Version"
-            : entry.key === "rsver"
-              ? "Rust Version"
-              : entry.key;
-        return <DetailRow key={entry.key} label={label} value={entry.value} />;
-      })}
 
       {wasmUpgrades.length > 0 && (
         <div className="pt-2">

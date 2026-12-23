@@ -1,11 +1,14 @@
 import {
   Account,
+  Address,
+  Asset,
   BASE_FEE,
   Contract,
   Keypair,
   StrKey,
   TransactionBuilder,
   rpc,
+  scValToNative,
   xdr,
 } from "@stellar/stellar-sdk";
 import { isAccountId } from "./strkey-validation";
@@ -320,6 +323,35 @@ export async function getFullStorageEntriesPage(
     }),
     nextCursor: indexed.nextCursor ? encodeStorageCursor(indexed.nextCursor) : null,
   };
+}
+
+/**
+ * XLM held by a contract. The native asset contract keeps each holder's balance
+ * as a persistent `Balance(<address>)` entry, so read that entry from the
+ * native SAC. Returns the amount in stroops, or null when the contract has no
+ * such entry (or RPC can't read it).
+ */
+export async function getContractXlmBalance(
+  contractId: string
+): Promise<bigint | null> {
+  const nativeSac = Asset.native().contractId(config.networkPassphrase);
+  const key = xdr.ScVal.scvVec([
+    xdr.ScVal.scvSymbol("Balance"),
+    new Address(contractId).toScVal(),
+  ]);
+  try {
+    const entry = await server().getContractData(
+      nativeSac,
+      key,
+      rpc.Durability.Persistent
+    );
+    const balance = scValToNative(entry.val.contractData().val()) as {
+      amount: bigint;
+    };
+    return balance.amount;
+  } catch {
+    return null;
+  }
 }
 
 /**
