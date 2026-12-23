@@ -7,6 +7,7 @@ import { appendUnique, mergeVisible } from "@/lib/list-pagination";
 import { startVisibilityPolling } from "@/lib/visibility-poll";
 import { createPollBackoff, pollJson } from "@/lib/poll-backoff";
 import type { ContractEvent, ContractEventSpec } from "@/types";
+import { matchEventSpec } from "@/lib/event-spec";
 
 interface Props {
   contractId: string;
@@ -31,7 +32,7 @@ export default function LiveEventLog({
   initialError = null,
   limit,
   rpcFallback,
-  specs,
+  specs = [],
   title,
   intervalMs = 15_000,
 }: Props) {
@@ -45,7 +46,30 @@ export default function LiveEventLog({
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [olderError, setOlderError] = useState<string | null>(null);
 
-  const events = mergeVisible(firstPage, olderEvents, (event) => event.id);
+  // Filter state: event name (matched against spec names) and topic substring.
+  const [eventNameFilter, setEventNameFilter] = useState("");
+  const [topicFilter, setTopicFilter] = useState("");
+
+  const allEvents = mergeVisible(firstPage, olderEvents, (event) => event.id);
+
+  // Client-side filtering: match spec name when available, otherwise topic strings.
+  const events = allEvents.filter((e) => {
+    if (eventNameFilter) {
+      const spec = matchEventSpec(e.topic, specs);
+      const name = spec?.name ?? e.topic[0] ?? "";
+      if (!name.toLowerCase().includes(eventNameFilter.toLowerCase()))
+        return false;
+    }
+    if (topicFilter) {
+      if (
+        !e.topic.some((t) =>
+          t.toLowerCase().includes(topicFilter.toLowerCase())
+        )
+      )
+        return false;
+    }
+    return true;
+  });
 
   useEffect(() => {
     const backoff = createPollBackoff(intervalMs);
@@ -96,15 +120,70 @@ export default function LiveEventLog({
     }
   }
 
+  // Collect unique event names from specs for the datalist.
+  const specNames = specs.map((s) => s.name);
+
   return (
     <>
       <SectionHeader
         title={title}
-        count={events.length}
+        count={allEvents.length}
         cap={nextCursor !== null || rpcFallback ? limit : undefined}
         live
       />
-      <EventLog events={events} specs={specs} error={error} />
+
+      {/* Filter controls */}
+      {(specs.length > 0 || allEvents.length > 0) && (
+        <div className="flex flex-wrap gap-2 mb-3">
+          <div className="relative">
+            <input
+              type="text"
+              list="event-name-options"
+              value={eventNameFilter}
+              onChange={(e) => setEventNameFilter(e.target.value)}
+              placeholder="Filter by event name…"
+              className="text-xs border border-prism-border rounded-lg px-3 py-1.5 bg-prism-surface text-prism-strong placeholder:text-prism-muted focus:outline-none focus:ring-1 focus:ring-prism-accent w-48"
+            />
+            {specNames.length > 0 && (
+              <datalist id="event-name-options">
+                {specNames.map((name) => (
+                  <option key={name} value={name} />
+                ))}
+              </datalist>
+            )}
+          </div>
+          <input
+            type="text"
+            value={topicFilter}
+            onChange={(e) => setTopicFilter(e.target.value)}
+            placeholder="Filter by topic value…"
+            className="text-xs border border-prism-border rounded-lg px-3 py-1.5 bg-prism-surface text-prism-strong placeholder:text-prism-muted focus:outline-none focus:ring-1 focus:ring-prism-accent w-48"
+          />
+          {(eventNameFilter || topicFilter) && (
+            <button
+              type="button"
+              onClick={() => {
+                setEventNameFilter("");
+                setTopicFilter("");
+              }}
+              className="text-xs text-prism-muted hover:text-prism-strong transition px-2"
+            >
+              Clear filters
+            </button>
+          )}
+        </div>
+      )}
+
+      <EventLog
+        events={events}
+        specs={specs}
+        error={error}
+        emptyMessage={
+          eventNameFilter || topicFilter
+            ? "No events match the current filters."
+            : undefined
+        }
+      />
       {nextCursor && (
         <div className="mt-3 flex items-center gap-3">
           <button

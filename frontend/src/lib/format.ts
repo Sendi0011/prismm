@@ -34,6 +34,21 @@ export function stroopsToXlm(stroops: number): string {
   return `${(stroops / 10_000_000).toFixed(7)} XLM`;
 }
 
+/**
+ * Format an exact stroop amount as XLM without float rounding, since native
+ * balances can exceed 2^53 stroops: BigInt(12_500_000) → "1.25 XLM".
+ */
+export function formatXlmAmount(stroops: bigint): string {
+  const perXlm = BigInt(10_000_000);
+  const whole = stroops / perXlm;
+  const fraction = (stroops % perXlm)
+    .toString()
+    .padStart(7, "0")
+    .replace(/0+$/, "");
+  const wholeText = whole.toLocaleString("en-US");
+  return `${fraction ? `${wholeText}.${fraction}` : wholeText} XLM`;
+}
+
 /** Format a fee in stroops to a readable string */
 export function formatFee(stroops: number): string {
   return `${stroops.toLocaleString()} stroops`;

@@ -3,65 +3,30 @@
 // Like the rest of the XDR helpers, this stays on the server side of the
 // server-action boundary: the SDK's XDR machinery never reaches the browser.
 import { Address, xdr } from "@stellar/stellar-sdk";
-import type { ContractEvent, SimulationFootprint } from "@/types";
+import type {
+  AuthorizationEntry,
+  ContractEvent,
+  SimulationFootprint,
+} from "@/types";
 import { scValToDisplay, scValTypeLabel } from "./display";
+import { decodeAuthorizationEntry } from "./invocation";
+import { describeLedgerKey } from "./ledger-key";
 
 /**
- * Describe one authorized call tree — the root call plus any nested
- * sub-invocations a contract forwards on the signer's behalf.
+ * Decode simulation `result.auth` entries into the same authorization tree
+ * shape the transaction page renders, reusing `decodeAuthorizationEntry`.
  */
-function describeAuthorizedInvocation(
-  inv: xdr.SorobanAuthorizedInvocation
-): string {
-  try {
-    const fn = inv.function();
-    let call: string;
-    if (fn.switch().name === "sorobanAuthorizedFunctionTypeContractFn") {
-      const args = fn.contractFn();
-      const address = Address.fromScAddress(args.contractAddress()).toString();
-      const name = args.functionName().toString();
-      const renderedArgs = args.args().map(scValToDisplay).join(", ");
-      call = `${address}.${name}(${renderedArgs})`;
-    } else {
-      call = fn.switch().name;
-    }
-    const subs = inv.subInvocations();
-    return subs.length === 0
-      ? call
-      : `${call} → ${subs.map(describeAuthorizedInvocation).join(" → ")}`;
-  } catch {
-    return "(unparseable invocation)";
-  }
-}
-
-/**
- * Turn simulation `result.auth` entries into lines of the form
- * "address X authorizes contract.fn(args)", including nested calls.
- */
-export function describeAuthorizations(
+export function decodeSimulationAuthorizations(
   auth: xdr.SorobanAuthorizationEntry[]
-): string[] {
+): AuthorizationEntry[] {
   return auth.map((entry) => {
     try {
-      const credentials = entry.credentials();
-      const kind = credentials.switch().name;
-      let signer = "source account";
-      if (kind === "sorobanCredentialsAddress") {
-        signer = Address.fromScAddress(
-          credentials.address().address()
-        ).toString();
-      } else if (kind === "sorobanCredentialsAddressV2") {
-        signer = Address.fromScAddress(
-          credentials.addressV2().address()
-        ).toString();
-      } else if (kind === "sorobanCredentialsAddressWithDelegates") {
-        signer = Address.fromScAddress(
-          credentials.addressWithDelegates().addressCredentials().address()
-        ).toString();
-      }
-      return `${signer} authorizes ${describeAuthorizedInvocation(entry.rootInvocation())}`;
+      return decodeAuthorizationEntry(entry);
     } catch {
-      return "(unparseable authorization)";
+      return {
+        credentials: { kind: "other", type: "(unparseable authorization)" },
+        root: { label: "(unparseable invocation)", subInvocations: [] },
+      };
     }
   });
 }
@@ -104,28 +69,6 @@ export function decodeSimulationEvents(
     }
   });
   return events;
-}
-
-/** Render a footprint ledger key as a short, readable description. */
-export function describeLedgerKey(key: xdr.LedgerKey): string {
-  try {
-    const type = key.switch().name;
-    if (type === "contractData") {
-      const data = key.contractData();
-      return `${Address.fromScAddress(data.contract()).toString()} / ${scValToDisplay(data.key())}`;
-    }
-    if (type === "contractCode") {
-      return `wasm ${key.contractCode().hash().toString("hex")}`;
-    }
-    if (type === "account") {
-      return Address.account(
-        Buffer.from(key.account().accountId().ed25519())
-      ).toString();
-    }
-    return type;
-  } catch {
-    return key.switch().name;
-  }
 }
 
 /** Decode a simulation's Soroban resources into the figures the UI displays. */

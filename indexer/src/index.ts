@@ -281,6 +281,7 @@ export async function processTransaction(
               deploymentLedger: tx.ledger,
               deploymentTxHash: tx.txHash,
               createdAt,
+              wasmHash: contract.wasmHash,
             },
           ],
           skipDuplicates: true,

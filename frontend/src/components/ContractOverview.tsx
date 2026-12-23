@@ -1,7 +1,7 @@
 import Link from "next/link";
 import type { ContractInfo, ContractWasmInfo } from "@/types";
 import type { IndexedWasmUpgrade } from "@/lib/indexed-db";
-import { formatNumber } from "@/lib/format";
+import { formatNumber, formatXlmAmount } from "@/lib/format";
 import { storageStateLabel } from "@/lib/storage-state";
 import DetailRow from "@/components/DetailRow";
 import ErrorState from "@/components/ErrorState";
@@ -12,6 +12,8 @@ interface Props {
   lookupUnavailable?: boolean;
   contractId?: string;
   wasmUpgrades?: IndexedWasmUpgrade[];
+  /** XLM the contract holds, in stroops; null when it holds none. Omitted = not shown. */
+  xlmBalance?: bigint | null;
 }
 
 export default function ContractOverview({
@@ -20,6 +22,7 @@ export default function ContractOverview({
   lookupUnavailable = false,
   contractId,
   wasmUpgrades = [],
+  xlmBalance,
 }: Props) {
   if (!info) {
     return (
@@ -71,6 +74,12 @@ export default function ContractOverview({
           )}
         </>
       )}
+      {xlmBalance !== undefined && (
+        <DetailRow
+          label="XLM Balance"
+          value={xlmBalance === null ? "None" : formatXlmAmount(xlmBalance)}
+        />
+      )}
       {info.wasmHash && (
         <DetailRow label="WASM Hash" value={info.wasmHash} mono />
       )}
@@ -112,74 +121,25 @@ export default function ContractOverview({
       )}
       {info.lastModifiedLedgerSeq !== undefined && (
         <DetailRow
-          label="Executable"
-          value={
-            info.executable === "wasm"
-              ? "WASM contract"
-              : "Stellar Asset Contract"
-          }
+          label="Last Modified Ledger"
+          value={`#${formatNumber(info.lastModifiedLedgerSeq)}`}
         />
-        {info.assetDetails && (
-          <>
-            {info.assetDetails.name && (
-              <DetailRow label="Name" value={info.assetDetails.name} />
-            )}
-            {info.assetDetails.symbol && (
-              <DetailRow label="Symbol" value={info.assetDetails.symbol} />
-            )}
-            {info.assetDetails.decimals !== undefined && (
-              <DetailRow
-                label="Decimals"
-                value={String(info.assetDetails.decimals)}
-              />
-            )}
-            {assetIssuer && (
-              <DetailRow
-                label="Issuer"
-                value={assetIssuer}
-                mono
-                link={`/account/${assetIssuer}`}
-              />
-            )}
-          </>
-        )}
-        {info.wasmHash && (
-          <DetailRow label="WASM Hash" value={info.wasmHash} mono />
-        )}
-        {wasm && (
-          <DetailRow
-            label="WASM Size"
-            value={`${formatNumber(wasm.size)} bytes`}
-          />
-        )}
-        {info.liveUntilLedgerSeq !== undefined && (
-          <DetailRow
-            label="Live Until Ledger"
-            value={`#${formatNumber(info.liveUntilLedgerSeq)}`}
-          />
-        )}
-        {info.lastModifiedLedgerSeq !== undefined && (
-          <DetailRow
-            label="Last Modified Ledger"
-            value={`#${formatNumber(info.lastModifiedLedgerSeq)}`}
-          />
-        )}
-        {info.creator && (
-          <DetailRow
-            label="Creator"
-            value={info.creator}
-            mono
-            link={`/account/${info.creator}`}
-          />
-        )}
-        {info.deploymentLedger !== undefined && (
-          <DetailRow
-            label="Deployment Ledger"
-            value={`#${formatNumber(info.deploymentLedger)}`}
-            link={`/ledger/${info.deploymentLedger}`}
-          />
-        )}
-      </dl>
+      )}
+      {info.creator && (
+        <DetailRow
+          label="Creator"
+          value={info.creator}
+          mono
+          link={`/account/${info.creator}`}
+        />
+      )}
+      {info.deploymentLedger !== undefined && (
+        <DetailRow
+          label="Deployment Ledger"
+          value={`#${formatNumber(info.deploymentLedger)}`}
+          link={`/ledger/${info.deploymentLedger}`}
+        />
+      )}
 
       {wasmUpgrades.length > 0 && (
         <div className="pt-2">

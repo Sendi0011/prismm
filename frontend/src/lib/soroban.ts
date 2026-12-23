@@ -1,15 +1,19 @@
 import {
   Account,
+  Address,
+  Asset,
   BASE_FEE,
   Contract,
   Keypair,
   StrKey,
   TransactionBuilder,
   rpc,
+  scValToNative,
   xdr,
 } from "@stellar/stellar-sdk";
 import { isAccountId } from "./strkey-validation";
 import type {
+  AuthorizationEntry,
   ContractEvent,
   ContractInfo,
   ContractWasmInfo,
@@ -21,12 +25,11 @@ import {
   coerceArgInput,
   decodeInvocation,
   decodeScVal,
+  decodeSimulationAuthorizations,
   decodeSimulationEvents,
   decodeSimulationFootprint,
   describeAuthorizations,
-  parseContractEvents,
-  parseContractSpec,
-  parseContractTypes,
+  parseContractWasmSpec,
   scValToDisplay,
   scValTypeLabel,
   type ParsedTypeDef,
@@ -47,9 +50,11 @@ import {
   getIndexedInvocations,
   getIndexedEvents,
   getIndexedStorageEntries,
+  getIndexedStorageEntriesPage,
   getIndexedInvocationReturnValue,
   getIndexedTransactionEvents,
 } from "./indexed-db";
+import { encodeStorageCursor, type StorageCursor } from "./storage-cursor";
 import { formatHostError } from "./contract-error";
 
 const RPC_URL = config.sorobanRpcUrl;
@@ -290,23 +295,63 @@ export async function lookupStorageEntry(
   }
 }
 
-export async function getFullStorageEntries(
-  contractId: string
-): Promise<StorageEntry[]> {
-  if (!isIndexerConfigured()) return [];
+export interface FullStoragePage {
+  entries: StorageEntry[];
+  /** Pass back as `cursor` for the next page; null on the last page. */
+  nextCursor: string | null;
+}
+
+/** One page of a contract's full indexed storage. Requires an indexer; otherwise returns an empty page. */
+export async function getFullStorageEntriesPage(
+  contractId: string,
+  { limit, cursor }: { limit: number; cursor?: StorageCursor }
+): Promise<FullStoragePage> {
+  if (!isIndexerConfigured()) return { entries: [], nextCursor: null };
   const [indexed, latest] = await Promise.all([
-    getIndexedStorageEntries(contractId),
+    getIndexedStorageEntriesPage(contractId, { limit, after: cursor }),
     latestLedgerSeq(),
   ]);
-  return indexed.map((e) => {
-    const entry: StorageEntry = {
-      key: e.keyDisplay,
-      value: e.valueDisplay,
-      durability: e.durability as StorageEntry["durability"],
-      liveUntilLedgerSeq: e.liveUntilLedger ?? undefined,
+  return {
+    entries: indexed.entries.map((e) => {
+      const entry: StorageEntry = {
+        key: e.keyDisplay,
+        value: e.valueDisplay,
+        durability: e.durability as StorageEntry["durability"],
+        liveUntilLedgerSeq: e.liveUntilLedger ?? undefined,
+      };
+      return latest === null ? entry : withStorageState(entry, latest);
+    }),
+    nextCursor: indexed.nextCursor ? encodeStorageCursor(indexed.nextCursor) : null,
+  };
+}
+
+/**
+ * XLM held by a contract. The native asset contract keeps each holder's balance
+ * as a persistent `Balance(<address>)` entry, so read that entry from the
+ * native SAC. Returns the amount in stroops, or null when the contract has no
+ * such entry (or RPC can't read it).
+ */
+export async function getContractXlmBalance(
+  contractId: string
+): Promise<bigint | null> {
+  const nativeSac = Asset.native().contractId(config.networkPassphrase);
+  const key = xdr.ScVal.scvVec([
+    xdr.ScVal.scvSymbol("Balance"),
+    new Address(contractId).toScVal(),
+  ]);
+  try {
+    const entry = await server().getContractData(
+      nativeSac,
+      key,
+      rpc.Durability.Persistent
+    );
+    const balance = scValToNative(entry.val.contractData().val()) as {
+      amount: bigint;
     };
-    return latest === null ? entry : withStorageState(entry, latest);
-  });
+    return balance.amount;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -344,11 +389,15 @@ export async function getContractWasmInfo(
     }
 
     const wasm = await server().getContractWasmByContractId(contractId);
+    // Parse once: the spec section is read once and all entry kinds are
+    // extracted from that single pass.
+    const parsed = parseContractWasmSpec(wasm);
     const result: ContractWasmInfo = {
       size: wasm.length,
-      functions: parseContractSpec(wasm),
-      events: parseContractEvents(wasm),
-      types: parseContractTypes(wasm),
+      functions: parsed.functions,
+      events: parsed.events,
+      types: parsed.types,
+      build: parsed.build,
     };
 
     if (info?.wasmHash) {
@@ -787,8 +836,8 @@ export interface SimulationResult {
   error?: string;
   resourceFeeStroops?: string;
   instructions?: number;
-  /** Human-readable "signer authorizes call" lines from `result.auth`. */
-  auth?: string[];
+  /** Decoded authorization entries (signer + call tree) from `result.auth`. */
+  auth?: AuthorizationEntry[];
   /** Contract events emitted during the simulation. */
   events?: ContractEvent[];
   /** Storage footprint and I/O figures from `transactionData`. */
@@ -845,7 +894,7 @@ export async function simulateInvocation(
       resourceFeeStroops: String(sim.minResourceFee),
       instructions: resources.instructions(),
       auth: sim.result?.auth
-        ? describeAuthorizations(sim.result.auth)
+        ? decodeSimulationAuthorizations(sim.result.auth)
         : undefined,
       events: decodeSimulationEvents(sim.events, contractId),
       footprint: decodeSimulationFootprint(resources),

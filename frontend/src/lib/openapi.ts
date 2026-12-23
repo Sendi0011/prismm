@@ -565,6 +565,25 @@ export const openApiDocument = {
           },
         },
       },
+      AuthorizedInvocationNode: {
+        type: "object",
+        required: ["label", "subInvocations"],
+        properties: {
+          label: { type: "string" },
+          subInvocations: {
+            type: "array",
+            items: ref("AuthorizedInvocationNode"),
+          },
+        },
+      },
+      AuthorizationEntry: {
+        type: "object",
+        required: ["credentials", "root"],
+        properties: {
+          credentials: { type: "object" },
+          root: ref("AuthorizedInvocationNode"),
+        },
+      },
       SimulationResult: {
         type: "object",
         required: ["success"],
@@ -574,7 +593,7 @@ export const openApiDocument = {
           error: { type: "string" },
           resourceFeeStroops: { type: "string" },
           instructions: { type: "integer" },
-          auth: { type: "array", items: { type: "string" } },
+          auth: { type: "array", items: ref("AuthorizationEntry") },
           events: { type: "array", items: ref("ContractEvent") },
           footprint: {
             type: "object",

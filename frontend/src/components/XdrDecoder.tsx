@@ -13,6 +13,8 @@ type EncodeState = EncodedScValResult | { error: string } | null;
 interface Props {
   /** Blob from the ?input= query param, so a decode can be linked to. */
   initialInput?: string;
+  /** Optional explicit type from the ?type= query param. */
+  initialType?: XdrTypeName | "auto";
   initialResult?: DecodeState;
 }
 
@@ -66,9 +68,16 @@ function CopyButton({
 
 export default function XdrDecoder({
   initialInput = "",
+  initialType = "auto",
   initialResult = null,
 }: Props) {
   const [input, setInput] = useState(initialInput);
+  const [selectedType, setSelectedType] = useState<XdrTypeName | "auto">(
+    initialType
+  );
+  const [decodedExplicitly, setDecodedExplicitly] = useState(
+    initialType !== "auto"
+  );
   const [result, setResult] = useState<DecodeState>(initialResult);
   const [pending, startTransition] = useTransition();
 
@@ -89,28 +98,49 @@ export default function XdrDecoder({
    * result is already rendered, and re-fetching the page to show what's
    * already there would just make the input flicker.
    */
-  function syncUrl(value: string) {
+  function syncUrl(value: string, type: XdrTypeName | "auto") {
     const url = new URL(window.location.href);
     if (value && value.length <= MAX_LINKABLE_LENGTH) {
       url.searchParams.set("input", value);
     } else {
       url.searchParams.delete("input");
     }
+    if (value && type !== "auto") {
+      url.searchParams.set("type", type);
+    } else {
+      url.searchParams.delete("type");
+    }
     window.history.replaceState(null, "", url);
   }
 
-  function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
+  function decodeWith(value: string, type: XdrTypeName | "auto") {
     startTransition(async () => {
-      setResult(await decodeXdrAction(input));
-      syncUrl(input.trim());
+      const next = await decodeXdrAction(
+        value,
+        type === "auto" ? undefined : type
+      );
+      setDecodedExplicitly(type !== "auto");
+      setResult(next);
+      syncUrl(value.trim(), type);
     });
+  }
+
+  function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    decodeWith(input, selectedType);
+  }
+
+  function handleSwitchType(type: XdrTypeName) {
+    setSelectedType(type);
+    decodeWith(input, type);
   }
 
   function handleClear() {
     setInput("");
+    setSelectedType("auto");
+    setDecodedExplicitly(false);
     setResult(null);
-    syncUrl("");
+    syncUrl("", "auto");
   }
 
   function handleEncode(e: React.FormEvent) {
@@ -167,7 +197,7 @@ export default function XdrDecoder({
             <p className="text-prism-red text-sm">{result.error}</p>
           ) : (
             <div className="rounded-xl border border-prism-border bg-prism-surface p-5">
-              <div className="flex items-center gap-3 mb-4">
+              <div className="flex flex-wrap items-center gap-3 mb-4">
                 <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-prism-green/20 text-prism-green">
                   {result.type}
                 </span>
@@ -178,6 +208,32 @@ export default function XdrDecoder({
                   </span>
                 )}
               </div>
+              {result.matchingTypes && result.matchingTypes.length > 1 && (
+                <div className="flex flex-wrap items-center gap-2 mb-4 pb-3 border-b border-prism-border">
+                  <span className="text-xs text-prism-muted">
+                    Matching types:
+                  </span>
+                  {result.matchingTypes.map((candidate) => {
+                    const active = candidate === result.type;
+                    return (
+                      <button
+                        key={candidate}
+                        type="button"
+                        aria-pressed={active}
+                        disabled={pending || active}
+                        onClick={() => handleSwitchType(candidate)}
+                        className={`font-mono text-xs px-2 py-0.5 rounded border transition ${
+                          active
+                            ? "border-prism-accent bg-prism-accent/15 text-prism-strong"
+                            : "border-prism-border text-prism-muted hover:text-prism-strong hover:border-prism-accent"
+                        }`}
+                      >
+                        {candidate}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
               {result.partial ? (
                 <p className="text-xs text-prism-red">
                   Partially decoded: Prism recognized this as {result.type}, but

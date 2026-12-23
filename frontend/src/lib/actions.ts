@@ -16,9 +16,15 @@ import {
   type SimulationResult,
 } from "./soroban";
 import { rateLimitAction } from "./rate-limit";
-import { simulateInputError } from "./simulate-limits";
+import { MAX_SIMULATE_BYTES, simulateInputError } from "./simulate-limits";
 import type { ContractTypeDef, StorageEntry } from "@/types";
 import { isContractId } from "./strkey-validation";
+
+const encoder = new TextEncoder();
+
+function byteLength(text: string): number {
+  return encoder.encode(text).byteLength;
+}
 
 // Server actions are public POST endpoints, so each one is rate-limited like
 // the route it mirrors (#227). The scopes match those routes, so a simulation
@@ -36,6 +42,12 @@ export async function lookupStorageKeyAction(
 ): Promise<StorageEntry | { error: string }> {
   if (!isContractId(contractId)) return { error: "Invalid contract ID" };
   if (!rawKey.trim()) return { error: "Enter a key to look up." };
+  if (byteLength(rawKey) > MAX_SIMULATE_BYTES) {
+    return { error: `Key is larger than ${MAX_SIMULATE_BYTES / 1024} KB.` };
+  }
+  if (byteLength(JSON.stringify(types)) > MAX_SIMULATE_BYTES) {
+    return { error: `types is larger than ${MAX_SIMULATE_BYTES / 1024} KB.` };
+  }
   try {
     const key = parseStorageKeyInput(rawKey.trim(), kind, types);
     const entry = await lookupStorageEntry(contractId, key, durability);
@@ -58,7 +70,8 @@ export async function lookupStorageKeyAction(
 const XDR_INPUT_LIMIT = 64 * 1024; // 64 KB of base64
 
 export async function decodeXdrAction(
-  input: string
+  input: string,
+  type?: XdrTypeName | "auto"
 ): Promise<XdrDecodeResult | { error: string }> {
   // No route mirrors this action, so it gets the default per-scope limit.
   const limited = await rateLimitAction(headers(), { scope: "xdr-decode" });
@@ -69,11 +82,18 @@ export async function decodeXdrAction(
       error: `Input too large — maximum is ${XDR_INPUT_LIMIT / 1024} KB of base64.`,
     };
   }
-  const result = decodeAnyXdr(input);
+  if (type !== undefined && type !== "auto" && !isXdrTypeName(type)) {
+    return { error: `Unknown XDR type "${type}".` };
+  }
+  const chosenType = type && type !== "auto" ? type : undefined;
+  const result = chosenType
+    ? decodeAnyXdr(input, chosenType)
+    : decodeAnyXdr(input);
   return (
     result ?? {
-      error:
-        "Not valid XDR of a type Prism recognizes (transaction envelope/result/meta, ledger entry or key, contract spec entry, or ScVal).",
+      error: chosenType
+        ? `Not valid ${chosenType} XDR.`
+        : "Not valid XDR of a type Prism recognizes (transaction envelope/result/meta, ledger entry or key, contract spec entry, or ScVal). Try selecting a type explicitly.",
     }
   );
 }

@@ -5,6 +5,7 @@ import {
   stroopsToXlm,
   formatFee,
   formatNumber,
+  formatXlmAmount,
   timeAgo,
 } from "./format";
 
@@ -110,5 +111,16 @@ describe("balanceLabel", () => {
     expect(
       balanceLabel({ assetType: "liquidity_pool_shares", balance: "5" })
     ).toBe("liquidity_pool_shares");
+  });
+});
+
+describe("formatXlmAmount (#476)", () => {
+  it("formats exact stroop amounts without float rounding", () => {
+    expect(formatXlmAmount(BigInt(0))).toBe("0 XLM");
+    expect(formatXlmAmount(BigInt(12_500_000))).toBe("1.25 XLM");
+    expect(formatXlmAmount(BigInt(1))).toBe("0.0000001 XLM");
+    expect(formatXlmAmount(BigInt("500000000000000000"))).toBe(
+      "50,000,000,000 XLM"
+    );
   });
 });

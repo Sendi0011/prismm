@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import XdrDecoder from "@/components/XdrDecoder";
 import { decodeXdrAction } from "@/lib/actions";
 import { base64FromQueryParam } from "@/lib/xdr";
+import { isXdrTypeName, type XdrTypeName } from "@/lib/xdr-types";
 
 export const metadata: Metadata = {
   title: "XDR Decoder | Prism",
@@ -10,14 +11,20 @@ export const metadata: Metadata = {
 };
 
 interface Props {
-  searchParams: { input?: string };
+  searchParams: Promise<{ input?: string; type?: string }>;
 }
 
 export default async function XdrPage({ searchParams }: Props) {
-  const input = searchParams.input
-    ? base64FromQueryParam(searchParams.input)
-    : undefined;
-  const result = input ? await decodeXdrAction(input) : null;
+  const { input: rawInput, type: rawType } = await searchParams;
+  const input = rawInput ? base64FromQueryParam(rawInput) : undefined;
+  const initialType: XdrTypeName | "auto" =
+    rawType && isXdrTypeName(rawType) ? rawType : "auto";
+  const result = input
+    ? await decodeXdrAction(
+        input,
+        initialType === "auto" ? undefined : initialType
+      )
+    : null;
 
   return (
     <div>
@@ -31,7 +38,11 @@ export default async function XdrPage({ searchParams }: Props) {
         noted in the result. The encoder below runs the other way, turning a
         spec type and a value into the ScVal&apos;s base64 XDR.
       </p>
-      <XdrDecoder initialInput={input} initialResult={result} />
+      <XdrDecoder
+        initialInput={input}
+        initialType={initialType}
+        initialResult={result}
+      />
     </div>
   );
 }

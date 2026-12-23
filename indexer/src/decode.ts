@@ -62,6 +62,8 @@ export function extractInvocationReturnValue(
 export interface DecodedContractCreation {
   contractId: string;
   creator: string;
+  /** Hex hash of the uploaded WASM the contract was deployed from; null for a Stellar Asset Contract. */
+  wasmHash: string | null;
 }
 
 export function decodeContractCreation(
@@ -71,22 +73,28 @@ export function decodeContractCreation(
 ): DecodedContractCreation | null {
   try {
     const tx = unwrapTx(envelope);
-    const createsContract = tx.operations().some((op) => {
-      if (op.body().switch().name !== "invokeHostFunction") return false;
-      const hostFunction = op.body().invokeHostFunctionOp().hostFunction();
+    const hostFunctions = tx.operations().flatMap((op) =>
+      op.body().switch().name === "invokeHostFunction" ? [op.body().invokeHostFunctionOp().hostFunction()] : []
+    );
+    const creation = hostFunctions.find((hostFunction) => {
       const kind = hostFunction.switch().name;
       return (
         kind === "hostFunctionTypeCreateContract" ||
         kind === "hostFunctionTypeCreateContractV2"
       );
     });
-    if (!createsContract) return null;
+    if (!creation) return null;
     const returnValue = sorobanReturnValue(meta);
     if (!returnValue) return null;
     if (returnValue.switch().name !== "scvAddress") return null;
+    const args =
+      creation.switch().name === "hostFunctionTypeCreateContractV2" ? creation.createContractV2() : creation.createContract();
+    const executable = args.executable();
     return {
       contractId: Address.fromScAddress(returnValue.address()).toString(),
       creator,
+      wasmHash:
+        executable.switch().name === "contractExecutableWasm" ? executable.wasmHash().toString("hex") : null,
     };
   } catch {
     return null;

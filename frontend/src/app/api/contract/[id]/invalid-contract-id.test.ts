@@ -12,7 +12,7 @@ vi.mock("@/lib/soroban", () => ({
   simulateInvocation: vi.fn(),
   lookupStorageEntry: vi.fn(),
   parseStorageKeyInput: vi.fn(),
-  getFullStorageEntries: vi.fn(),
+  getFullStorageEntriesPage: vi.fn(),
   SIMPLE_STORAGE_KEY_KINDS: ["symbol", "string", "u32", "address"],
 }));
 vi.mock("@/lib/indexed-db", () => ({

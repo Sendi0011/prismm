@@ -21,7 +21,7 @@ import {
   lookupStorageKeyAction,
   simulateInvocationAction,
 } from "./actions";
-import { simulateInvocation } from "./soroban";
+import { lookupStorageEntry, parseStorageKeyInput, simulateInvocation } from "./soroban";
 import { coerceArgInput } from "./xdr";
 import type { ContractTypeDef } from "@/types";
 
@@ -175,5 +175,48 @@ describe("simulateInvocationAction caps its inputs (#228)", () => {
 
     expect(result.error).toMatch(/types is larger than 16 KB/);
     expect(simulateInvocation).not.toHaveBeenCalled();
+  });
+});
+
+describe("lookupStorageKeyAction caps its inputs (#437)", () => {
+  it("rejects an oversized key before coercion or RPC", async () => {
+    useClient("203.0.113.30");
+    const result = await lookupStorageKeyAction(
+      CONTRACT_ID,
+      "symbol",
+      "k".repeat(16 * 1024 + 1),
+      "persistent"
+    );
+
+    expect(result).toHaveProperty("error");
+    expect((result as { error: string }).error).toMatch(/Key is larger than 16 KB/);
+    expect(parseStorageKeyInput).not.toHaveBeenCalled();
+    expect(lookupStorageEntry).not.toHaveBeenCalled();
+  });
+
+  it("rejects an oversized types array before coercion or RPC", async () => {
+    useClient("203.0.113.31");
+    const types: ContractTypeDef[] = [
+      {
+        kind: "struct",
+        name: "Big",
+        fields: Array.from({ length: 1000 }, (_, i) => ({
+          name: `field_${i}`,
+          type: "u64",
+        })),
+      },
+    ];
+    const result = await lookupStorageKeyAction(
+      CONTRACT_ID,
+      "symbol",
+      "k",
+      "persistent",
+      types
+    );
+
+    expect(result).toHaveProperty("error");
+    expect((result as { error: string }).error).toMatch(/types is larger than 16 KB/);
+    expect(parseStorageKeyInput).not.toHaveBeenCalled();
+    expect(lookupStorageEntry).not.toHaveBeenCalled();
   });
 });

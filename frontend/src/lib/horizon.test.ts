@@ -327,3 +327,53 @@ describe("getTransactionOperations footprint operations", () => {
     });
   });
 });
+
+describe("getTransactionOperations balance changes", () => {
+  const issuer = "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN";
+
+  it("maps the asset balance changes an invoke_host_function call caused", async () => {
+    mockFetchOnce({
+      _embedded: {
+        records: [
+          {
+            id: "1",
+            type: "invoke_host_function",
+            source_account: "GCALLER",
+            function: "HostFunctionTypeInvokeContract",
+            // A SAC transfer, plus a native mint and burn, as Horizon reports them.
+            asset_balance_changes: [
+              {
+                asset_type: "credit_alphanum4",
+                asset_code: "USDC",
+                asset_issuer: issuer,
+                type: "transfer",
+                from: "GSENDER",
+                to: "CRECIPIENT",
+                amount: "12.5000000",
+              },
+              { asset_type: "native", type: "mint", to: "GMINTED", amount: "1.0000000" },
+              { asset_type: "native", type: "burn", from: "GBURNED", amount: "2.0000000" },
+            ],
+          },
+          { id: "2", type: "bump_sequence", source_account: "GCALLER", bump_to: "9" },
+        ],
+      },
+    });
+    const { getTransactionOperations } = await import("./horizon");
+    const [invoke, bump] = await getTransactionOperations("deadbeef");
+
+    expect(invoke.balanceChanges).toEqual([
+      {
+        type: "transfer",
+        from: "GSENDER",
+        to: "CRECIPIENT",
+        asset: expect.stringMatching(/^USDC:/),
+        amount: "12.5000000",
+      },
+      { type: "mint", from: undefined, to: "GMINTED", asset: "XLM", amount: "1.0000000" },
+      { type: "burn", from: "GBURNED", to: undefined, asset: "XLM", amount: "2.0000000" },
+    ]);
+    expect(invoke.raw).toBe(false);
+    expect(bump.balanceChanges).toBeUndefined();
+  });
+});

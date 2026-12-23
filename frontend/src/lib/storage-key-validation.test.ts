@@ -58,3 +58,21 @@ describe("validateStorageKeyValue — other kinds", () => {
     expect(validateStorageKeyValue("", "u32")).toBeNull();
   });
 });
+
+describe("validateStorageKeyValue — symbol", () => {
+  it("accepts a valid symbol", () => {
+    expect(validateStorageKeyValue("Counter", "symbol")).toBeNull();
+    expect(validateStorageKeyValue("note_1", "Symbol")).toBeNull();
+    expect(validateStorageKeyValue("a".repeat(32), "symbol")).toBeNull();
+  });
+
+  it("rejects symbols that are too long", () => {
+    expect(validateStorageKeyValue("a".repeat(33), "symbol")).toMatch(/32/);
+  });
+
+  it("rejects symbols with invalid characters", () => {
+    expect(validateStorageKeyValue("bad symbol", "symbol")).toMatch(/letters, numbers, and underscores/);
+    expect(validateStorageKeyValue("bad-symbol", "symbol")).toMatch(/letters, numbers, and underscores/);
+    expect(validateStorageKeyValue("é", "symbol")).toMatch(/letters, numbers, and underscores/);
+  });
+});

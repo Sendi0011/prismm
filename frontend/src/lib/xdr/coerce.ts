@@ -145,6 +145,16 @@ export function coerceArgInput(
     return nativeToScVal(parseInteger(raw, specType, INTEGER_BOUNDS.u64), {
       type: "u64",
     });
+  if (t === "timepoint")
+    return nativeToScVal(
+      parseInteger(raw, specType, INTEGER_BOUNDS.u64).toString(),
+      { type: "timepoint" }
+    );
+  if (t === "duration")
+    return nativeToScVal(
+      parseInteger(raw, specType, INTEGER_BOUNDS.u64).toString(),
+      { type: "duration" }
+    );
   if (t === "i64")
     return nativeToScVal(parseInteger(raw, specType, INTEGER_BOUNDS.i64), {
       type: "i64",
@@ -157,7 +167,15 @@ export function coerceArgInput(
     return nativeToScVal(parseInteger(raw, specType, INTEGER_BOUNDS.i128), {
       type: "i128",
     });
-  if (t === "symbol") return nativeToScVal(raw, { type: "symbol" });
+  if (t === "symbol") {
+    const symbol = raw.trim();
+    if (symbol.length === 0 || symbol.length > 32 || !/^[A-Za-z0-9_]+$/.test(symbol)) {
+      throw new Error(
+        `"${symbol}" is not a valid Symbol. Symbols must be 1 to 32 characters using only letters, numbers, and underscores.`
+      );
+    }
+    return nativeToScVal(symbol, { type: "symbol" });
+  }
   if (t === "string") return nativeToScVal(raw, { type: "string" });
   if (t === "address") {
     // Checked here rather than left to the SDK, whose error for a mistyped
@@ -302,9 +320,11 @@ function coerceUdtInput(
     const byName = def.cases.find((c) => c.name === trimmed);
     if (byName) return nativeToScVal(byName.value, { type: "u32" });
 
-    const asNumber = Number(trimmed);
-    if (def.cases.some((c) => c.value === asNumber)) {
-      return nativeToScVal(asNumber, { type: "u32" });
+    if (/^\d+$/.test(trimmed)) {
+      const asNumber = Number(trimmed);
+      if (def.cases.some((c) => c.value === asNumber)) {
+        return nativeToScVal(asNumber, { type: "u32" });
+      }
     }
     throw new Error(
       `${def.name} has no case ${trimmed || "(empty)"}. Expected one of: ${def.cases
@@ -413,6 +433,15 @@ function coerceUdtInput(
   }
 
   const payload = parsed as Record<string, unknown>;
+  const declaredFields = new Set(def.fields.map((field) => field.name));
+  const unknown = Object.keys(payload).filter((name) => !declaredFields.has(name));
+  if (unknown.length > 0) {
+    throw new Error(
+      `${def.name} has unknown field(s): ${unknown.join(", ")}. Declared fields: ${def.fields
+        .map((field) => field.name)
+        .join(", ")}.`
+    );
+  }
   const missing = def.fields
     .filter((field) => !(field.name in payload))
     .map((f) => f.name);

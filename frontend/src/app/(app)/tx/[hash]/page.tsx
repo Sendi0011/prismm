@@ -9,12 +9,14 @@ import {
 } from "@/lib/horizon";
 import CopyButton from "@/components/CopyButton";
 import {
+  getContractInfo,
   getContractWasmInfo,
   getInvocationReturnValue,
   getTransactionEvents,
   getTransactionHostError,
 } from "@/lib/soroban";
 import { describeContractError } from "@/lib/contract-error";
+import AuthorizationTree from "@/components/AuthorizationTree";
 import EventLog from "@/components/EventLog";
 import {
   decodeAuthorizations,
@@ -23,14 +25,9 @@ import {
   decodePreconditions,
   decodeSignatures,
   decodeTransactionFailure,
-  describeCredentials,
   getResourceUsage,
 } from "@/lib/xdr";
-import type {
-  AuthorizationEntry,
-  AuthorizedInvocationNode,
-  TransactionPreconditions,
-} from "@/types";
+import type { TransactionPreconditions } from "@/types";
 import {
   formatTimestampUtc,
   formatFee,
@@ -163,6 +160,20 @@ export default async function TxPage({ params }: Props) {
     (id) => specs.get(id)?.events ?? []
   );
 
+  // SAC contracts emit amounts in stroops; collect their IDs so EventLog can
+  // show the decimal form alongside the raw value.
+  const sacContractIds = new Set<string>(
+    await Promise.all(
+      specContractIds.map(async (id) => {
+        const result = await getContractInfo(id);
+        return result.status === "found" &&
+          result.info.executable === "stellar_asset"
+          ? id
+          : null;
+      })
+    ).then((ids) => ids.filter((id): id is string => id !== null))
+  );
+
   // Non-Soroban transactions have no invocation panel, so their operations
   // would otherwise be visible only as a count. The operations resource is
   // independent of the envelope; a failure there shouldn't hide the rest.
@@ -212,6 +223,9 @@ export default async function TxPage({ params }: Props) {
                   {entry.access === "write" ? "W" : "R"}
                 </span>
                 <span>{entry.label}</span>
+                {entry.restored && (
+                  <span className="shrink-0 text-prism-accent">restored</span>
+                )}
               </li>
             ))}
           </ul>
@@ -365,6 +379,37 @@ export default async function TxPage({ params }: Props) {
                     link={addressHref(op.sourceAccount)}
                   />
                 )}
+                {op.balanceChanges && op.balanceChanges.length > 0 && (
+                  <div className="mt-3">
+                    <p className="text-xs text-prism-muted mb-2">
+                      Asset balance changes
+                    </p>
+                    <div className="rounded-lg border border-prism-border overflow-x-auto">
+                      <table className="w-full text-xs">
+                        <thead className="bg-prism-surface border-b border-prism-border">
+                          <tr>
+                            <th className="text-left px-3 py-2 text-prism-muted font-medium">Type</th>
+                            <th className="text-left px-3 py-2 text-prism-muted font-medium">From</th>
+                            <th className="text-left px-3 py-2 text-prism-muted font-medium">To</th>
+                            <th className="text-left px-3 py-2 text-prism-muted font-medium">Asset</th>
+                            <th className="text-right px-3 py-2 text-prism-muted font-medium">Amount</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {op.balanceChanges.map((change, i) => (
+                            <tr key={i} className="border-b border-prism-border last:border-0 font-mono">
+                              <td className="px-3 py-2 text-prism-accent">{change.type}</td>
+                              <td className="px-3 py-2 break-all">{change.from ?? "—"}</td>
+                              <td className="px-3 py-2 break-all">{change.to ?? "—"}</td>
+                              <td className="px-3 py-2">{change.asset}</td>
+                              <td className="px-3 py-2 text-right">{change.amount}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
                 {op.fields.map((field) => (
                   <DetailRow
                     key={field.label}
@@ -507,20 +552,45 @@ export default async function TxPage({ params }: Props) {
             <div className="border-b border-prism-border pb-3 mb-4">
               <p className="text-prism-muted text-sm mb-2">Arguments</p>
               <div className="space-y-1">
-                {invocation.args.map((a, i) => (
-                  <p
-                    key={i}
-                    className="text-xs font-mono text-prism-muted break-all"
-                  >
-                    {a}
-                  </p>
-                ))}
+                {(() => {
+                  const fnSpec = specs
+                    .get(invocation.contractId)
+                    ?.functions.find(
+                      (f) => f.name === invocation.functionName
+                    );
+                  const inputs =
+                    fnSpec && fnSpec.inputs.length === invocation.args.length
+                      ? fnSpec.inputs
+                      : null;
+                  return invocation.args.map((a, argIdx) => (
+                    <div key={argIdx} className="flex gap-2 text-xs">
+                      {inputs ? (
+                        <>
+                          <span className="text-prism-muted shrink-0 font-mono">
+                            {inputs[argIdx].name}
+                            <span className="opacity-60">
+                              {" "}({inputs[argIdx].type})
+                            </span>
+                          </span>
+                          <span className="font-mono text-prism-strong break-all">
+                            {a}
+                          </span>
+                        </>
+                      ) : (
+                        <span className="font-mono text-prism-muted break-all">
+                          {a}
+                        </span>
+                      )}
+                    </div>
+                  ));
+                })()}
               </div>
             </div>
           )}
           {authorizationsFor(invocation.operationIndex).length > 0 && (
             <AuthorizationTree
               entries={authorizationsFor(invocation.operationIndex)}
+              className="border-b border-prism-border pb-3"
             />
           )}
         </div>
@@ -543,7 +613,7 @@ export default async function TxPage({ params }: Props) {
       {events.length > 0 && (
         <div className="mt-6 rounded-xl border border-prism-border bg-prism-surface p-6">
           <h2 className="text-lg font-semibold mb-4">Events</h2>
-          <EventLog events={events} specs={eventSpecs} showMeta={false} />
+          <EventLog events={events} specs={eventSpecs} showMeta={false} showContract sacContracts={sacContractIds} />
         </div>
       )}
 
@@ -556,46 +626,6 @@ export default async function TxPage({ params }: Props) {
         </div>
       )}
     </div>
-  );
-}
-
-/** Who authorized a call, and the call tree each authorization covers. */
-function AuthorizationTree({ entries }: { entries: AuthorizationEntry[] }) {
-  return (
-    <div className="border-b border-prism-border pb-3">
-      <p className="text-prism-muted text-sm mb-2">Authorization</p>
-      <ul className="space-y-3">
-        {entries.map((entry, i) => (
-          <li key={i} className="text-xs">
-            <p className="text-prism-muted break-all">
-              Authorized by{" "}
-              <span className="font-mono">
-                {describeCredentials(entry.credentials)}
-              </span>
-            </p>
-            <ul className="mt-1 space-y-1">
-              <AuthorizedCall node={entry.root} />
-            </ul>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-/** One call in an authorization tree, with the contract-to-contract calls it made nested under it. */
-function AuthorizedCall({ node }: { node: AuthorizedInvocationNode }) {
-  return (
-    <li className="font-mono break-all">
-      {node.label}
-      {node.subInvocations.length > 0 && (
-        <ul className="mt-1 ml-4 space-y-1 list-disc">
-          {node.subInvocations.map((child, i) => (
-            <AuthorizedCall key={i} node={child} />
-          ))}
-        </ul>
-      )}
-    </li>
   );
 }
 

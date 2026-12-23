@@ -72,8 +72,11 @@ model Contract {
   deploymentLedger Int
   deploymentTxHash String   @unique
   createdAt        DateTime
+  // WASM the contract was deployed from; null for pre-existing rows and Stellar Asset Contracts.
+  wasmHash         String?
 
   @@index([creator])
+  @@index([wasmHash])
 }
 
 // One row per observed change to a contract storage entry (not just the

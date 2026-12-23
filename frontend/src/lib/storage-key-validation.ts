@@ -21,13 +21,14 @@ export function validateStorageKeyValue(
   value: string,
   type: string
 ): string | null {
-  if (!value.trim()) return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
 
   switch (type.trim().toLowerCase()) {
     case "u32": {
-      const num = Number(value);
+      const num = Number(trimmed);
       if (
-        !/^\d+$/.test(value.trim()) ||
+        !/^\d+$/.test(trimmed) ||
         !Number.isInteger(num) ||
         num < 0 ||
         num > 4294967295
@@ -37,8 +38,14 @@ export function validateStorageKeyValue(
       return null;
     }
     case "address": {
-      if (!STRKEY_RE.test(value.trim())) {
+      if (!STRKEY_RE.test(trimmed)) {
         return "Must be a valid account or contract address (G… or C…)";
+      }
+      return null;
+    }
+    case "symbol": {
+      if (trimmed.length > 32 || !/^[A-Za-z0-9_]+$/.test(trimmed)) {
+        return "Symbol must be 1 to 32 characters using only letters, numbers, and underscores.";
       }
       return null;
     }

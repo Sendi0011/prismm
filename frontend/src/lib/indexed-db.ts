@@ -1,5 +1,6 @@
 import { Pool, type PoolConfig } from "pg";
 import { takePage, type HistoryPage, type PageRequest } from "./history-cursor";
+import type { StorageCursor } from "./storage-cursor";
 
 let pool: Pool | undefined;
 
@@ -344,6 +345,49 @@ export async function getIndexedWasmUpgrades(
       createdAt: r.createdAt.toISOString(),
     }))
   );
+}
+
+/**
+ * One page of a contract's full storage listing, keyed by durability and key
+ * and ordered the same way. `after` continues from the previous page's last key.
+ * Keys whose latest change is a removal are left out.
+ */
+export async function getIndexedStorageEntriesPage(
+  contractId: string,
+  { limit, after }: { limit: number; after?: StorageCursor }
+): Promise<{ entries: IndexedStorageEntry[]; nextCursor: StorageCursor | null }> {
+  if (!isIndexerConfigured()) return { entries: [], nextCursor: null };
+  const { rows } = await getPool().query(
+    `SELECT latest.*, ttl."liveUntilLedger" FROM (
+       SELECT DISTINCT ON (durability, "keyDisplay")
+         durability, "keyDisplay", "valueDisplay", ledger, "changeType", "keyHash"
+       FROM "StorageChange"
+       WHERE "contractId" = $1 AND "changeType" != 'state'
+         AND ($2::text IS NULL OR (durability, "keyDisplay") > ($2::text, $3::text))
+       ORDER BY durability, "keyDisplay", ledger DESC, id DESC
+     ) latest
+     LEFT JOIN LATERAL (
+       SELECT "liveUntilLedger" FROM "TtlChange"
+       WHERE "keyHash" = latest."keyHash"
+       ORDER BY ledger DESC, id DESC LIMIT 1
+     ) ttl ON TRUE
+     WHERE latest."changeType" != 'removed'
+     ORDER BY latest.durability, latest."keyDisplay"
+     LIMIT $4`,
+    [contractId, after?.durability ?? null, after?.keyDisplay ?? null, limit + 1]
+  );
+  const page = rows.slice(0, limit);
+  const last = page[page.length - 1];
+  return {
+    entries: page.map((r) => ({
+      durability: r.durability,
+      keyDisplay: r.keyDisplay,
+      valueDisplay: r.valueDisplay,
+      ledger: r.ledger,
+      liveUntilLedger: r.liveUntilLedger ?? null,
+    })),
+    nextCursor: rows.length > limit && last ? { durability: last.durability, keyDisplay: last.keyDisplay } : null,
+  };
 }
 
 export interface IndexedGap {
