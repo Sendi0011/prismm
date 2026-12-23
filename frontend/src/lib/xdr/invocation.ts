@@ -13,6 +13,8 @@ import type {
   TransactionSignatures,
 } from "@/types";
 import { scValToDisplay } from "./display";
+import { describeLedgerKey } from "./ledger-key";
+export { describeCredentials } from "@/lib/auth-credentials";
 
 /**
  * The v1 transaction body, unwrapping a fee bump to reach the inner one.
@@ -69,20 +71,6 @@ export function decodeInvocation(
   return decodeInvocations(envelope)[0] ?? null;
 }
 
-/** One line saying who signed an authorization entry. */
-export function describeCredentials(
-  credentials: AuthorizationCredentials
-): string {
-  switch (credentials.kind) {
-    case "sourceAccount":
-      return "transaction source account";
-    case "address":
-      return `${credentials.address} (nonce ${credentials.nonce}, expires at ledger ${credentials.expirationLedger})`;
-    case "other":
-      return credentials.type;
-  }
-}
-
 function describeAuthorizedFunction(fn: xdr.SorobanAuthorizedFunction): string {
   if (fn.switch().name !== "sorobanAuthorizedFunctionTypeContractFn") {
     return "create contract";
@@ -122,6 +110,28 @@ export function decodeAuthorizationEntry(
       address: Address.fromScAddress(address.address()).toString(),
       nonce: address.nonce().toString(),
       expirationLedger: address.signatureExpirationLedger(),
+    };
+  } else if (kind === "sorobanCredentialsAddressV2") {
+    const address = credentials.addressV2();
+    description = {
+      kind: "address",
+      address: Address.fromScAddress(address.address()).toString(),
+      nonce: address.nonce().toString(),
+      expirationLedger: address.signatureExpirationLedger(),
+      variant: "v2",
+    };
+  } else if (kind === "sorobanCredentialsAddressWithDelegates") {
+    const delegated = credentials.addressWithDelegates();
+    const address = delegated.addressCredentials();
+    description = {
+      kind: "address",
+      address: Address.fromScAddress(address.address()).toString(),
+      nonce: address.nonce().toString(),
+      expirationLedger: address.signatureExpirationLedger(),
+      variant: "delegated",
+      delegates: delegated
+        .delegates()
+        .map((d) => Address.fromScAddress(d.address()).toString()),
     };
   } else {
     description = { kind: "other", type: kind };
@@ -230,28 +240,6 @@ function bytesToHex(bytes: Iterable<number>): string {
 }
 
 /**
- * Label a ledger key for the footprint list. Contract data gets its contract
- * and storage key; WASM code gets its hash; other key kinds fall back to the
- * XDR arm name so an unfamiliar entry is still visible.
- */
-function ledgerKeyLabel(key: xdr.LedgerKey): string {
-  const kind = key.switch().name;
-  try {
-    if (kind === "contractData") {
-      const data = key.contractData();
-      const contract = Address.fromScAddress(data.contract()).toString();
-      return `${contract} — ${scValToDisplay(data.key())}`;
-    }
-    if (kind === "contractCode") {
-      return `code ${bytesToHex(key.contractCode().hash())}`;
-    }
-  } catch {
-    // A malformed or newer key still gets a label rather than crashing the page.
-  }
-  return kind;
-}
-
-/**
  * Decode a transaction envelope's Soroban resource data: limits, the resource
  * fee, and every ledger entry in its footprint (read-only and read-write).
  *
@@ -270,14 +258,23 @@ export function getResourceUsage(
     const data = ext.sorobanData();
     const resources = data.resources();
     const footprint = resources.footprint();
+    // Protocol 23 lists the read-write entries restored from the archive by
+    // their index in the read-write footprint.
+    const dataExt = data.ext();
+    const restored = new Set<number>(
+      dataExt.switch() === 1
+        ? dataExt.resourceExt().archivedSorobanEntries()
+        : []
+    );
     const footprintEntries: FootprintEntry[] = [
       ...footprint.readOnly().map((key): FootprintEntry => ({
         access: "read",
-        label: ledgerKeyLabel(key),
+        label: describeLedgerKey(key),
       })),
-      ...footprint.readWrite().map((key): FootprintEntry => ({
+      ...footprint.readWrite().map((key, index): FootprintEntry => ({
         access: "write",
         label: ledgerKeyLabel(key),
+        ...(restored.has(index) ? { restored: true } : {}),
       })),
     ];
     const resourceFeeStroops = data.resourceFee().toString();

@@ -8,13 +8,14 @@ vi.mock("./indexed-db", () => ({
   getIndexedInvocationReturnValue: vi.fn().mockResolvedValue(null),
   getIndexedInvocations: vi.fn(),
   getIndexedStorageEntries: vi.fn(),
+  getIndexedStorageEntriesPage: vi.fn(),
 }));
 
 import {
   _clearRpcHealthCacheForTesting,
   getContractEventsPage,
   getContractInfo,
-  getFullStorageEntries,
+  getFullStorageEntriesPage,
   getInvocationReturnValue,
   lookupStorageEntry,
   simulateInvocation,
@@ -25,6 +26,7 @@ import {
   getIndexedInvocationReturnValue,
   getIndexedInvocations,
   getIndexedStorageEntries,
+  getIndexedStorageEntriesPage,
   isIndexerConfigured,
 } from "./indexed-db";
 
@@ -35,6 +37,7 @@ afterEach(() => {
   vi.mocked(getIndexedEvents).mockReset();
   vi.mocked(getIndexedInvocations).mockReset();
   vi.mocked(getIndexedStorageEntries).mockReset();
+  vi.mocked(getIndexedStorageEntriesPage).mockReset();
   vi.clearAllMocks();
 });
 
@@ -162,7 +165,7 @@ describe("storage TTL state", () => {
 
   it("labels indexed entries by TTL against the latest ledger", async () => {
     vi.mocked(isIndexerConfigured).mockReturnValue(true);
-    vi.mocked(getIndexedStorageEntries).mockResolvedValue([
+    vi.mocked(getIndexedStorageEntriesPage).mockResolvedValue({ nextCursor: null, entries: [
       indexedEntry(),
       indexedEntry({
         keyDisplay: "counter",
@@ -170,12 +173,12 @@ describe("storage TTL state", () => {
         valueDisplay: "3",
         liveUntilLedger: 200,
       }),
-    ]);
+    ] });
     vi.spyOn(rpc.Server.prototype, "getLatestLedger").mockResolvedValue({
       sequence: 100,
     } as never);
 
-    await expect(getFullStorageEntries("contract-id")).resolves.toEqual([
+    await expect(getFullStorageEntriesPage("contract-id", { limit: 50 })).resolves.toMatchObject({ entries: [
       {
         key: "session",
         value: "7",
@@ -190,19 +193,19 @@ describe("storage TTL state", () => {
         liveUntilLedgerSeq: 200,
         state: "live",
       },
-    ]);
+    ] });
   });
 
   it("labels an archived persistent entry as restorable", async () => {
     vi.mocked(isIndexerConfigured).mockReturnValue(true);
-    vi.mocked(getIndexedStorageEntries).mockResolvedValue([
+    vi.mocked(getIndexedStorageEntriesPage).mockResolvedValue({ nextCursor: null, entries: [
       indexedEntry({ durability: "persistent", liveUntilLedger: 50 }),
-    ]);
+    ] });
     vi.spyOn(rpc.Server.prototype, "getLatestLedger").mockResolvedValue({
       sequence: 100,
     } as never);
 
-    await expect(getFullStorageEntries("contract-id")).resolves.toEqual([
+    await expect(getFullStorageEntriesPage("contract-id", { limit: 50 })).resolves.toMatchObject({ entries: [
       {
         key: "session",
         value: "7",
@@ -210,7 +213,7 @@ describe("storage TTL state", () => {
         liveUntilLedgerSeq: 50,
         state: "archived",
       },
-    ]);
+    ] });
   });
 
   it("labels a live RPC lookup with its TTL", async () => {

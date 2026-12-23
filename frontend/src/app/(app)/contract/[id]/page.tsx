@@ -9,6 +9,7 @@ import {
   getContractXlmBalance,
 } from "@/lib/soroban";
 import {
+  getIndexedContractsByWasmHash,
   getIndexedGaps,
   getIndexedWasmUpgrades,
   getIndexerCursor,
@@ -20,7 +21,6 @@ import LiveInvocationHistory from "@/components/LiveInvocationHistory";
 import InvokeTool from "@/components/InvokeTool";
 import LiveEventLog from "@/components/LiveEventLog";
 import CopyButton from "@/components/CopyButton";
-import SectionHeader from "@/components/SectionHeader";
 import IndexerStatus from "@/components/IndexerStatus";
 import IndexerGapsNotice from "@/components/IndexerGapsNotice";
 import { EVENT_PAGE_SIZE, INVOCATION_PAGE_SIZE } from "@/lib/contract-lists";
@@ -76,7 +76,7 @@ export default async function ContractPage({ params, searchParams }: Props) {
       : Promise.resolve(null),
     getContractEventsPage(contractId, { limit: EVENT_PAGE_SIZE }),
     getInvocationHistoryPage(contractId, { limit: INVOCATION_PAGE_SIZE }),
-    getFullStorageEntries(contractId),
+    getFullStorageEntriesPage(contractId, { limit: STORAGE_PAGE_SIZE }),
     getIndexedGaps(),
     getIndexerCursor(),
     getIndexedWasmUpgrades(contractId),
@@ -84,10 +84,6 @@ export default async function ContractPage({ params, searchParams }: Props) {
   ]);
 
   const rpcFallback = !isIndexerConfigured();
-  const storageCount =
-    fullStorage.length > 0
-      ? fullStorage.length
-      : (info?.instanceStorage ?? []).length;
 
   return (
     <div>
@@ -112,6 +108,11 @@ export default async function ContractPage({ params, searchParams }: Props) {
           />
         </section>
 
+        <ContractsSharingWasm
+          contracts={wasmSiblings.contracts}
+          total={wasmSiblings.total}
+        />
+
         {wasm && wasm.functions.length > 0 && (
           <section>
             <h2 className="text-lg font-semibold mb-3">Invoke (simulate)</h2>
@@ -128,7 +129,6 @@ export default async function ContractPage({ params, searchParams }: Props) {
         <IndexerStatus cursor={indexerCursor} />
 
         <section>
-          <SectionHeader title="Storage" count={storageCount} />
           <ContractStorageView
             contractId={contractId}
             instanceStorage={info?.instanceStorage ?? []}

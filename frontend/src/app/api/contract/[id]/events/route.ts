@@ -17,9 +17,17 @@ export async function GET(req: Request, { params }: Params) {
   if (!isContractId(params.id))
     return NextResponse.json({ error: "Invalid contract ID" }, { status: 400 });
 
-  const request = parsePageRequest(new URL(req.url), EVENT_PAGE_SIZE);
+  const url = new URL(req.url);
+  const request = parsePageRequest(url, EVENT_PAGE_SIZE);
   if (!request)
     return NextResponse.json({ error: "Invalid cursor" }, { status: 400 });
+
+  // Optional client-side filters: event name (matches spec name from topic
+  // prefix) and a topic value substring. These are applied after fetching
+  // because the RPC fallback doesn't support server-side filtering, and the
+  // indexer path doesn't yet expose per-topic queries.
+  const eventName = url.searchParams.get("eventName")?.trim() || null;
+  const topicFilter = url.searchParams.get("topic")?.trim() || null;
 
   const { items, nextCursor, error } = await getContractEventsPage(
     params.id,
@@ -31,5 +39,27 @@ export async function GET(req: Request, { params }: Params) {
       { status: 502 }
     );
   }
-  return NextResponse.json({ events: items, nextCursor, error: null });
+
+  const filtered =
+    eventName || topicFilter
+      ? items.filter((e) => {
+          if (
+            eventName &&
+            !e.topic.some((t) =>
+              t.toLowerCase().includes(eventName.toLowerCase())
+            )
+          )
+            return false;
+          if (
+            topicFilter &&
+            !e.topic.some((t) =>
+              t.toLowerCase().includes(topicFilter.toLowerCase())
+            )
+          )
+            return false;
+          return true;
+        })
+      : items;
+
+  return NextResponse.json({ events: filtered, nextCursor, error: null });
 }

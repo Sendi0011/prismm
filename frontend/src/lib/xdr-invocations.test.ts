@@ -17,6 +17,7 @@ import {
   decodeDeployments,
   decodeInvocation,
   decodeInvocations,
+  describeCredentials,
 } from "./xdr";
 
 const firstContract = StrKey.encodeContract(Buffer.alloc(32, 1));
@@ -216,6 +217,78 @@ describe("decodeAuthorizations", () => {
         ],
       },
     ]);
+  });
+
+  it("decodes sorobanCredentialsAddressV2 with its signer, nonce, and expiration ledger", () => {
+    const signer = Keypair.random().publicKey();
+    const entry = new xdr.SorobanAuthorizationEntry({
+      credentials: xdr.SorobanCredentials.sorobanCredentialsAddressV2(
+        new xdr.SorobanAddressCredentials({
+          address: new Address(signer).toScAddress(),
+          nonce: new xdr.Int64(42),
+          signatureExpirationLedger: 9000,
+          signature: xdr.ScVal.scvVoid(),
+        })
+      ),
+      rootInvocation: contractCall(firstContract, "transfer"),
+    });
+    const envelope = envelopeWith(
+      invokeOperation(firstContract, "transfer", [entry])
+    );
+
+    const [op] = decodeAuthorizations(envelope);
+    expect(op.entries[0].credentials).toEqual({
+      kind: "address",
+      address: signer,
+      nonce: "42",
+      expirationLedger: 9000,
+      variant: "v2",
+    });
+    expect(describeCredentials(op.entries[0].credentials)).toBe(
+      `${signer} (v2, nonce 42, expires at ledger 9000)`
+    );
+  });
+
+  it("decodes sorobanCredentialsAddressWithDelegates with its signer and delegates", () => {
+    const signer = Keypair.random().publicKey();
+    const delegate = Keypair.random().publicKey();
+    const entry = new xdr.SorobanAuthorizationEntry({
+      credentials:
+        xdr.SorobanCredentials.sorobanCredentialsAddressWithDelegates(
+          new xdr.SorobanAddressCredentialsWithDelegates({
+            addressCredentials: new xdr.SorobanAddressCredentials({
+              address: new Address(signer).toScAddress(),
+              nonce: new xdr.Int64(77),
+              signatureExpirationLedger: 9500,
+              signature: xdr.ScVal.scvVoid(),
+            }),
+            delegates: [
+              new xdr.SorobanDelegateSignature({
+                address: new Address(delegate).toScAddress(),
+                signature: xdr.ScVal.scvVoid(),
+                nestedDelegates: [],
+              }),
+            ],
+          })
+        ),
+      rootInvocation: contractCall(firstContract, "swap"),
+    });
+    const envelope = envelopeWith(
+      invokeOperation(firstContract, "swap", [entry])
+    );
+
+    const [op] = decodeAuthorizations(envelope);
+    expect(op.entries[0].credentials).toEqual({
+      kind: "address",
+      address: signer,
+      nonce: "77",
+      expirationLedger: 9500,
+      variant: "delegated",
+      delegates: [delegate],
+    });
+    expect(describeCredentials(op.entries[0].credentials)).toBe(
+      `${signer} (delegated via ${delegate}, nonce 77, expires at ledger 9500)`
+    );
   });
 });
 

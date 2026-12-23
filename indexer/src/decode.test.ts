@@ -297,10 +297,12 @@ describe("decodeContractCreation (testnet fixtures)", () => {
     ).toEqual({
       contractId: "CCJKICDXTNUHZBFYYLMGSDAW6FD23DS5UBWYMBC2ECYFSX3EGSSW6G5B",
       creator: "GCREATOR",
+      // This fixture deploys a Stellar Asset Contract, which has no WASM.
+      wasmHash: null,
     });
   });
 
-  it("decodes a createContractV2 host function", () => {
+  it("decodes a createContractV2 host function and the WASM it was deployed from", () => {
     expect(
       decodeContractCreation(
         createContractV2.envelope,
@@ -310,6 +312,7 @@ describe("decodeContractCreation (testnet fixtures)", () => {
     ).toEqual({
       contractId: "CBUZIAY2CBUCCRRRJBUANPTOQEF42YETHVG44N34NZ7XIUQ6L7DBV56D",
       creator: "GCREATOR",
+      wasmHash: "c1a650506f7c20c8f4d16aae73f894f302cd011d7ef33adef572f20b34f7653e",
     });
   });
 

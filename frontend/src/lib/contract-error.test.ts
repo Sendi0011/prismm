@@ -76,3 +76,24 @@ describe("formatHostError", () => {
     ).toBe("Error(Budget, ExceededLimit)");
   });
 });
+
+it("prefers the case's own doc over the enum doc", () => {
+  const withCaseDocs: ContractTypeDef[] = [
+    {
+      kind: "error",
+      name: "Error",
+      doc: "Top-level enum doc.",
+      cases: [
+        { name: "AlreadyInitialized", value: 1, doc: "The contract was already initialized." },
+        { name: "NoSuchNote", value: 4 },
+      ],
+    },
+  ];
+
+  expect(describeContractError("Error(Contract, #1)", withCaseDocs)?.doc).toBe(
+    "The contract was already initialized."
+  );
+  expect(describeContractError("Error(Contract, #4)", withCaseDocs)?.doc).toBe(
+    "Top-level enum doc."
+  );
+});

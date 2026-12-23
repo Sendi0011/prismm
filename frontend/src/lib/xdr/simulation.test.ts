@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { Address, Keypair, xdr } from "@stellar/stellar-sdk";
 import {
+  decodeSimulationAuthorizations,
   decodeSimulationEvents,
   decodeSimulationFootprint,
-  describeAuthorizations,
 } from "./simulation";
+import { describeCredentials } from "./invocation";
 import { extractSacAssetDetails } from "../soroban";
 
 const CONTRACT_ID = "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM";
@@ -12,7 +13,8 @@ const CONTRACT_ID = "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM";
 function contractFnCall(
   contract: string,
   fn: string,
-  args: xdr.ScVal[] = []
+  args: xdr.ScVal[] = [],
+  subInvocations: xdr.SorobanAuthorizedInvocation[] = []
 ): xdr.SorobanAuthorizedInvocation {
   return new xdr.SorobanAuthorizedInvocation({
     function:
@@ -23,7 +25,7 @@ function contractFnCall(
           args,
         })
       ),
-    subInvocations: [],
+    subInvocations,
   });
 }
 
@@ -44,8 +46,8 @@ function addressAuthEntry(
   });
 }
 
-describe("describeAuthorizations", () => {
-  it("lists the author address for a put_note call", () => {
+describe("decodeSimulationAuthorizations", () => {
+  it("decodes the author address and root call for a put_note call", () => {
     const author = Keypair.random().publicKey();
     const root = contractFnCall(CONTRACT_ID, "put_note", [
       new Address(author).toScVal(),
@@ -53,26 +55,95 @@ describe("describeAuthorizations", () => {
       xdr.ScVal.scvString("first revision"),
     ]);
 
-    const [line] = describeAuthorizations([addressAuthEntry(author, root)]);
-
-    expect(line).toContain(author);
-    expect(line).toContain("authorizes");
-    expect(line).toContain(`${CONTRACT_ID}.put_note(`);
-    expect(line).toContain("first revision");
-  });
-
-  it("includes nested sub-invocations", () => {
-    const author = Keypair.random().publicKey();
-    const root = contractFnCall(CONTRACT_ID, "write_showcase_note");
-    root.subInvocations([
-      contractFnCall(CONTRACT_ID, "put_note", [new Address(author).toScVal()]),
+    const [entry] = decodeSimulationAuthorizations([
+      addressAuthEntry(author, root),
     ]);
 
-    const [line] = describeAuthorizations([addressAuthEntry(author, root)]);
+    expect(entry.credentials).toEqual({
+      kind: "address",
+      address: author,
+      nonce: "0",
+      expirationLedger: 0,
+    });
+    expect(entry.root.label).toContain(`${CONTRACT_ID}.put_note(`);
+    expect(entry.root.label).toContain("first revision");
+    expect(entry.root.subInvocations).toEqual([]);
+  });
 
-    expect(line).toContain("write_showcase_note");
-    expect(line).toContain("→");
-    expect(line).toContain("put_note");
+  it("preserves sibling sub-invocations as a tree instead of flattening them into a chain", () => {
+    const author = Keypair.random().publicKey();
+    const root = contractFnCall(
+      CONTRACT_ID,
+      "swap",
+      [],
+      [
+        contractFnCall(CONTRACT_ID, "transfer_in", [xdr.ScVal.scvU32(10)]),
+        contractFnCall(CONTRACT_ID, "transfer_out", [xdr.ScVal.scvU32(20)]),
+      ]
+    );
+
+    const [entry] = decodeSimulationAuthorizations([
+      addressAuthEntry(author, root),
+    ]);
+
+    expect(entry.root).toEqual({
+      label: `${CONTRACT_ID}.swap()`,
+      subInvocations: [
+        { label: `${CONTRACT_ID}.transfer_in(10)`, subInvocations: [] },
+        { label: `${CONTRACT_ID}.transfer_out(20)`, subInvocations: [] },
+      ],
+    });
+  });
+
+  it("decodes AddressV2 and delegated credentials through the shared decoder", () => {
+    const signer = Keypair.random().publicKey();
+    const delegate = Keypair.random().publicKey();
+    const root = contractFnCall(CONTRACT_ID, "approve");
+
+    const v2Entry = new xdr.SorobanAuthorizationEntry({
+      credentials: xdr.SorobanCredentials.sorobanCredentialsAddressV2(
+        new xdr.SorobanAddressCredentials({
+          address: new Address(signer).toScAddress(),
+          nonce: new xdr.Int64(9),
+          signatureExpirationLedger: 500,
+          signature: xdr.ScVal.scvVoid(),
+        })
+      ),
+      rootInvocation: root,
+    });
+
+    const delegatedEntry = new xdr.SorobanAuthorizationEntry({
+      credentials:
+        xdr.SorobanCredentials.sorobanCredentialsAddressWithDelegates(
+          new xdr.SorobanAddressCredentialsWithDelegates({
+            addressCredentials: new xdr.SorobanAddressCredentials({
+              address: new Address(signer).toScAddress(),
+              nonce: new xdr.Int64(11),
+              signatureExpirationLedger: 600,
+              signature: xdr.ScVal.scvVoid(),
+            }),
+            delegates: [
+              new xdr.SorobanDelegateSignature({
+                address: new Address(delegate).toScAddress(),
+                signature: xdr.ScVal.scvVoid(),
+                nestedDelegates: [],
+              }),
+            ],
+          })
+        ),
+      rootInvocation: root,
+    });
+
+    const [decodedV2, decodedDelegated] = decodeSimulationAuthorizations([
+      v2Entry,
+      delegatedEntry,
+    ]);
+
+    expect(describeCredentials(decodedV2.credentials)).toContain(signer);
+    expect(describeCredentials(decodedDelegated.credentials)).toContain(signer);
+    expect(describeCredentials(decodedDelegated.credentials)).toContain(
+      delegate
+    );
   });
 });
 
@@ -122,7 +193,7 @@ describe("decodeSimulationEvents", () => {
 });
 
 describe("decodeSimulationFootprint", () => {
-  it("returns read/write keys and byte figures", () => {
+  it("returns read/write keys and byte figures using the shared ledger-key labeller", () => {
     const key = new xdr.LedgerKeyContractData({
       contract: new Address(CONTRACT_ID).toScAddress(),
       key: xdr.ScVal.scvLedgerKeyContractInstance(),
@@ -143,8 +214,7 @@ describe("decodeSimulationFootprint", () => {
     expect(footprint.readBytes).toBe(10);
     expect(footprint.writeBytes).toBe(20);
     expect(footprint.readOnly).toEqual([]);
-    expect(footprint.readWrite).toHaveLength(1);
-    expect(footprint.readWrite[0]).toContain(CONTRACT_ID);
+    expect(footprint.readWrite).toEqual([`${CONTRACT_ID} — __instance__`]);
   });
 });
 

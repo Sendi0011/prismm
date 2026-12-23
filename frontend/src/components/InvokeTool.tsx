@@ -10,6 +10,7 @@ import type {
 import { describeContractError } from "@/lib/contract-error";
 import type { SimulationResult } from "@/lib/soroban";
 import { formatNumber } from "@/lib/format";
+import AuthorizationTree from "@/components/AuthorizationTree";
 import CopyButton from "@/components/CopyButton";
 import EventLog from "@/components/EventLog";
 import {
@@ -311,14 +312,11 @@ export default function InvokeTool({
                 </div>
               )}
               {result.auth && result.auth.length > 0 && (
-                <div className="space-y-1">
-                  <p className="text-prism-muted">Authorization</p>
-                  <ul className="list-disc list-inside space-y-0.5 break-all">
-                    {result.auth.map((line, i) => (
-                      <li key={i}>{line}</li>
-                    ))}
-                  </ul>
-                </div>
+                <AuthorizationTree
+                  entries={result.auth}
+                  className="space-y-1"
+                  headingClassName="text-prism-muted"
+                />
               )}
               {result.events !== undefined && (
                 <div className="space-y-1">

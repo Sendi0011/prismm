@@ -1,6 +1,7 @@
 import { decodeDataValue } from "./data-entry";
 import type {
   AccountRecord,
+  AssetBalanceChange,
   LedgerRecord,
   OperationField,
   OperationRecord,
@@ -128,9 +129,20 @@ interface HorizonTransaction {
  * The subset of a Horizon operation record Prism renders. The index signature
  * covers the fields only present on some types (and the raw fallback).
  */
+interface HorizonAssetBalanceChange {
+  asset_type: string;
+  asset_code?: string;
+  asset_issuer?: string;
+  type: string;
+  from?: string;
+  to?: string;
+  amount: string;
+}
+
 interface HorizonOperation {
   id: string;
   type: string;
+  asset_balance_changes?: HorizonAssetBalanceChange[];
   source_account?: string;
   from?: string;
   to?: string;
@@ -516,6 +528,19 @@ export function decodeManageDataValue(value: unknown): string {
   }
 }
 
+/** Map each asset movement an invoke_host_function call caused to a display row. */
+function mapBalanceChanges(
+  changes: HorizonAssetBalanceChange[] = []
+): AssetBalanceChange[] {
+  return changes.map((c) => ({
+    type: c.type,
+    from: c.from,
+    to: c.to,
+    asset: assetLabel(c.asset_type, c.asset_code, c.asset_issuer),
+    amount: c.amount,
+  }));
+}
+
 export function mapOperation(r: HorizonOperation): OperationRecord {
   const fields: OperationField[] = [];
   switch (r.type) {
@@ -629,6 +654,10 @@ export function mapOperation(r: HorizonOperation): OperationRecord {
     // A field can be absent on a particular record (e.g. an unlimited trustline
     // still has `limit`, but some Horizon versions omit it). Don't render blanks.
     fields: fields.filter((f) => f.value !== ""),
+    balanceChanges:
+      r.type === "invoke_host_function"
+        ? mapBalanceChanges(r.asset_balance_changes)
+        : undefined,
     raw: ![
       "payment",
       "path_payment_strict_send",
