@@ -246,9 +246,47 @@ function bytesToHex(bytes: Iterable<number>): string {
  * `feeChargedStroops`, when supplied from Horizon's transaction record, lets
  * the caller split the total fee into its inclusion and resource parts.
  */
+function ledgerKeyLabel(key: xdr.LedgerKey): string {
+  return describeLedgerKey(key);
+}
+
+export interface SorobanResourceFeeCharges {
+  nonRefundableStroops: string;
+  refundableStroops: string;
+  rentFeeStroops?: string;
+  chargedStroops: string;
+}
+
+/** Charged Soroban resource fees from transaction meta (sorobanMeta ext v1). */
+export function getSorobanResourceFeeCharges(
+  meta: xdr.TransactionMeta
+): SorobanResourceFeeCharges | null {
+  try {
+    const v = meta.switch();
+    const sorobanMeta =
+      v === 3 ? meta.v3().sorobanMeta() : v === 4 ? meta.v4().sorobanMeta() : null;
+    if (!sorobanMeta) return null;
+    const ext = sorobanMeta.ext();
+    if (ext.switch() !== 1) return null;
+    const v1 = ext.v1();
+    const nonRefundable = v1.totalNonRefundableResourceFeeCharged().toString();
+    const refundable = v1.totalRefundableResourceFeeCharged().toString();
+    const rent = v1.rentFeeCharged().toString();
+    return {
+      nonRefundableStroops: nonRefundable,
+      refundableStroops: refundable,
+      rentFeeStroops: rent,
+      chargedStroops: (BigInt(nonRefundable) + BigInt(refundable)).toString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function getResourceUsage(
   envelope: xdr.TransactionEnvelope,
-  feeChargedStroops?: string | number
+  feeChargedStroops?: string | number,
+  resourceFeeCharges?: SorobanResourceFeeCharges | null
 ): ResourceUsage | null {
   try {
     const tx = v1Tx(envelope);
@@ -278,16 +316,29 @@ export function getResourceUsage(
       })),
     ];
     const resourceFeeStroops = data.resourceFee().toString();
+    const chargedResourceFeeStroops = resourceFeeCharges?.chargedStroops;
+    const inclusionFeeStroops =
+      feeChargedStroops === undefined
+        ? undefined
+        : (
+            BigInt(feeChargedStroops) -
+            BigInt(chargedResourceFeeStroops ?? resourceFeeStroops)
+          ).toString();
     return {
       instructions: resources.instructions(),
       readBytes: resources.diskReadBytes(),
       writeBytes: resources.writeBytes(),
       resourceFeeStroops,
+      ...(chargedResourceFeeStroops !== undefined
+        ? {
+            resourceFeeChargedStroops: chargedResourceFeeStroops,
+            resourceFeeRefundStroops: (
+              BigInt(resourceFeeStroops) - BigInt(chargedResourceFeeStroops)
+            ).toString(),
+          }
+        : {}),
       footprint: footprintEntries,
-      inclusionFeeStroops:
-        feeChargedStroops === undefined
-          ? undefined
-          : (BigInt(feeChargedStroops) - BigInt(resourceFeeStroops)).toString(),
+      ...(inclusionFeeStroops !== undefined ? { inclusionFeeStroops } : {}),
     };
   } catch {
     return null;

@@ -323,8 +323,13 @@ export interface ResourceUsage {
   instructions: number;
   readBytes: number;
   writeBytes: number;
+  /** Declared maximum resource fee from the envelope (sorobanData.resourceFee). */
   resourceFeeStroops: string;
   footprint: FootprintEntry[];
+  /** Charged resource fee from tx meta (non-refundable + refundable). */
+  resourceFeeChargedStroops?: string;
+  /** Declared maximum minus charged resource fee, when meta is available. */
+  resourceFeeRefundStroops?: string;
   /** Set only when the caller supplies Horizon's total fee charged. */
   inclusionFeeStroops?: string;
 }
