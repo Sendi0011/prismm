@@ -14,6 +14,7 @@ import {
   getInvocationReturnValue,
   getTransactionEvents,
   getTransactionHostError,
+  getTransactionResourceFeeCharges,
 } from "@/lib/soroban";
 import { describeContractError } from "@/lib/contract-error";
 import AuthorizationTree from "@/components/AuthorizationTree";
@@ -116,7 +117,26 @@ export default async function TxPage({ params }: Props) {
   const authorizationsFor = (operationIndex: number) =>
     authorizations.find((a) => a.operationIndex === operationIndex)?.entries ??
     [];
-  const resources = envelope ? getResourceUsage(envelope, tx.fee) : null;
+  const hasSorobanData =
+    envelope !== null &&
+    (() => {
+      try {
+        const t = envelope.switch().name === "envelopeTypeTxFeeBump"
+          ? envelope.feeBump().tx().innerTx().v1().tx()
+          : envelope.switch().name === "envelopeTypeTx"
+            ? envelope.v1().tx()
+            : null;
+        return t?.ext().switch() === 1;
+      } catch {
+        return false;
+      }
+    })();
+  const resourceFeeCharges = hasSorobanData
+    ? await getTransactionResourceFeeCharges(tx.hash)
+    : null;
+  const resources = envelope
+    ? getResourceUsage(envelope, tx.fee, resourceFeeCharges)
+    : null;
   const preconditions = envelope ? decodePreconditions(envelope) : null;
   const signatures = envelope ? decodeSignatures(envelope) : null;
   // A Soroban transaction has one operation, so its return value belongs to
@@ -205,9 +225,27 @@ export default async function TxPage({ params }: Props) {
         />
       )}
       <DetailRow
-        label="Resource Fee"
-        value={`${Number(resources.resourceFeeStroops).toLocaleString()} stroops`}
+        label={
+          resources.resourceFeeChargedStroops !== undefined
+            ? "Resource Fee (Charged)"
+            : "Resource Fee (Declared Max)"
+        }
+        value={`${Number(
+          resources.resourceFeeChargedStroops ?? resources.resourceFeeStroops
+        ).toLocaleString()} stroops`}
       />
+      {resources.resourceFeeChargedStroops !== undefined && (
+        <>
+          <DetailRow
+            label="Resource Fee (Declared Max)"
+            value={`${Number(resources.resourceFeeStroops).toLocaleString()} stroops`}
+          />
+          <DetailRow
+            label="Resource Fee Refund"
+            value={`${Number(resources.resourceFeeRefundStroops ?? "0").toLocaleString()} stroops`}
+          />
+        </>
+      )}
       {resources.footprint.length > 0 && (
         <div className="border-t border-prism-border pt-3">
           <p className="text-prism-muted text-sm mb-2">Footprint</p>

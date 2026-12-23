@@ -29,10 +29,12 @@ import {
   decodeSimulationEvents,
   decodeSimulationFootprint,
   describeAuthorizations,
+  getSorobanResourceFeeCharges,
   parseContractWasmSpec,
   scValToDisplay,
   scValTypeLabel,
   type ParsedTypeDef,
+  type SorobanResourceFeeCharges,
 } from "./xdr";
 import { config } from "./config";
 // Re-exported for callers that already import key helpers from this module.
@@ -662,6 +664,25 @@ export async function getInvocationReturnValue(
     const res = await server().getTransaction(txHash);
     if (res.status !== rpc.Api.GetTransactionStatus.SUCCESS) return null;
     return res.returnValue ? scValToDisplay(res.returnValue) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Charged Soroban resource fees from RPC transaction meta (ext v1). Null when
+ * unavailable (non-Soroban tx, meta missing, or RPC not reachable).
+ */
+export async function getTransactionResourceFeeCharges(
+  txHash: string
+): Promise<SorobanResourceFeeCharges | null> {
+  try {
+    const res = await server().getTransaction(txHash);
+    if (res.status === rpc.Api.GetTransactionStatus.NOT_FOUND) return null;
+    const meta = (res as { resultMetaXdr?: xdr.TransactionMeta; resultMeta?: xdr.TransactionMeta })
+      .resultMetaXdr ?? (res as { resultMeta?: xdr.TransactionMeta }).resultMeta;
+    if (!meta) return null;
+    return getSorobanResourceFeeCharges(meta);
   } catch {
     return null;
   }

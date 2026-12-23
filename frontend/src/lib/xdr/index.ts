@@ -28,9 +28,11 @@ export {
   decodeDeployments,
   describeCredentials,
   getResourceUsage,
+  getSorobanResourceFeeCharges,
   decodePreconditions,
   decodeSignatures,
 } from "./invocation";
+export type { SorobanResourceFeeCharges } from "./invocation";
 export {
   decodeSimulationAuthorizations,
   decodeSimulationEvents,
