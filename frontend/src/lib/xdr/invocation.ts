@@ -258,14 +258,23 @@ export function getResourceUsage(
     const data = ext.sorobanData();
     const resources = data.resources();
     const footprint = resources.footprint();
+    // Protocol 23 lists the read-write entries restored from the archive by
+    // their index in the read-write footprint.
+    const dataExt = data.ext();
+    const restored = new Set<number>(
+      dataExt.switch() === 1
+        ? dataExt.resourceExt().archivedSorobanEntries()
+        : []
+    );
     const footprintEntries: FootprintEntry[] = [
       ...footprint.readOnly().map((key): FootprintEntry => ({
         access: "read",
         label: describeLedgerKey(key),
       })),
-      ...footprint.readWrite().map((key): FootprintEntry => ({
+      ...footprint.readWrite().map((key, index): FootprintEntry => ({
         access: "write",
-        label: describeLedgerKey(key),
+        label: ledgerKeyLabel(key),
+        ...(restored.has(index) ? { restored: true } : {}),
       })),
     ];
     const resourceFeeStroops = data.resourceFee().toString();

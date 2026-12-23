@@ -12,13 +12,16 @@ import {
 import { decodeScVal, scValToDisplay } from "./display";
 import {
   decodeAuthorizationEntry,
-  decodeInvocation,
+  decodeInvocations,
+  decodePreconditions,
+  decodeSignatures,
   describeCredentials,
   getResourceUsage,
   v1Tx,
 } from "./invocation";
 import { decodeLedgerKey } from "./ledger-key";
 import { specTypeToString } from "./spec";
+import type { TransactionPreconditions } from "@/types";
 
 export { CANDIDATE_XDR_TYPES, isXdrTypeName };
 export type { XdrTypeName };
@@ -133,6 +136,30 @@ function memoToDisplay(memo: xdr.Memo): string {
   }
 }
 
+/** One line for the preconditions an envelope states. A bound of 0 is open. */
+function describePreconditions(p: TransactionPreconditions | null): string {
+  if (!p) return "none";
+  const bound = (v: string | number) =>
+    String(v) === "0" ? "open" : String(v);
+  const parts: string[] = [];
+  if (p.timeBounds) {
+    parts.push(
+      `time ${bound(p.timeBounds.minTime)} to ${bound(p.timeBounds.maxTime)}`
+    );
+  }
+  if (p.ledgerBounds) {
+    parts.push(
+      `ledger ${bound(p.ledgerBounds.minLedger)} to ${bound(p.ledgerBounds.maxLedger)}`
+    );
+  }
+  if (p.minSeqNum) parts.push(`min sequence ${p.minSeqNum}`);
+  if (p.minSeqAge) parts.push(`min sequence age ${p.minSeqAge}s`);
+  if (p.minSeqLedgerGap)
+    parts.push(`min sequence ledger gap ${p.minSeqLedgerGap}`);
+  if (p.extraSignerCount) parts.push(`${p.extraSignerCount} extra signer(s)`);
+  return parts.join(", ") || "none";
+}
+
 function transactionEnvelopeFields(
   envelope: xdr.TransactionEnvelope
 ): XdrField[] {
@@ -166,16 +193,28 @@ function transactionEnvelopeFields(
     );
   }
 
-  const invocation = decodeInvocation(envelope);
-  if (invocation) {
-    fields.push(
-      { label: "Contract", value: invocation.contractId },
-      { label: "Function", value: invocation.functionName },
-      {
-        label: "Arguments",
-        value: invocation.args.length ? invocation.args.join(", ") : "(none)",
-      }
-    );
+  for (const call of decodeInvocations(envelope)) {
+    fields.push({
+      label: `Contract call (operation ${call.operationIndex})`,
+      value: `${call.contractId}.${call.functionName}(${call.args.join(", ")})`,
+    });
+  }
+
+  if (tx) {
+    fields.push({
+      label: "Preconditions",
+      value: describePreconditions(decodePreconditions(envelope)),
+    });
+  }
+
+  const signatures = decodeSignatures(envelope);
+  if (signatures) {
+    fields.push({
+      label: "Signatures",
+      value: signatures.inner
+        ? `${signatures.outer.length} outer, ${signatures.inner.length} inner`
+        : String(signatures.outer.length),
+    });
   }
 
   const resources = getResourceUsage(envelope);
@@ -197,16 +236,26 @@ function transactionEnvelopeFields(
 }
 
 function transactionResultFields(result: xdr.TransactionResult): XdrField[] {
+  const body = result.result();
+  const kind = body.switch().name;
   const fields: XdrField[] = [
     {
       label: "Fee charged",
       value: `${result.feeCharged().toString()} stroops`,
     },
-    { label: "Result", value: result.result().switch().name },
+    { label: "Result", value: kind },
   ];
 
+  // A fee bump nests the wrapped transaction's result one level down.
+  let opSource: { results(): xdr.OperationResult[] | null } = body;
+  if (kind === "txFeeBumpInnerSuccess" || kind === "txFeeBumpInnerFailed") {
+    const inner = body.innerResultPair().result();
+    fields.push({ label: "Inner result", value: inner.result().switch().name });
+    opSource = inner.result();
+  }
+
   try {
-    const opResults = result.result().results();
+    const opResults = opSource.results();
     if (opResults?.length) {
       fields.push({
         label: "Operation results",
@@ -285,6 +334,48 @@ function transactionMetaFields(meta: xdr.TransactionMeta): XdrField[] {
   return fields;
 }
 
+function accountIdToString(id: xdr.AccountId): string {
+  return StrKey.encodeEd25519PublicKey(id.ed25519());
+}
+
+function trustlineAssetToString(asset: xdr.TrustLineAsset): string {
+  const kind = asset.switch().name;
+  if (kind === "assetTypeNative") return "XLM";
+  if (kind === "assetTypePoolShare") {
+    const poolId = asset.liquidityPoolId() as unknown as Buffer;
+    return `pool share ${poolId.toString("hex")}`;
+  }
+  const alpha =
+    kind === "assetTypeCreditAlphanum4"
+      ? asset.alphaNum4()
+      : asset.alphaNum12();
+  const code = alpha.assetCode().toString().replace(/\0+$/, "");
+  return `${code}:${accountIdToString(alpha.issuer())}`;
+}
+
+/** A 7-decimal ledger amount, given as an integer string of stroops. */
+function formatAmount(raw: string): string {
+  const value = BigInt(raw);
+  const negative = value < BigInt(0);
+  const abs = negative ? -value : value;
+  const scale = BigInt(10000000);
+  const fraction = (abs % scale).toString().padStart(7, "0").replace(/0+$/, "");
+  return `${negative ? "-" : ""}${abs / scale}${fraction ? `.${fraction}` : ""}`;
+}
+
+const TRUSTLINE_FLAGS: [number, string][] = [
+  [1, "authorized"],
+  [2, "authorized to maintain liabilities"],
+  [4, "clawback enabled"],
+];
+
+function trustlineFlagsToString(flags: number): string {
+  const names = TRUSTLINE_FLAGS.filter(([bit]) => (flags & bit) !== 0).map(
+    ([, name]) => name
+  );
+  return names.length ? names.join(", ") : "none";
+}
+
 function ledgerKeyFields(key: xdr.LedgerKey): XdrField[] {
   const decoded = decodeLedgerKey(key);
   const fields: XdrField[] = [{ label: "Key type", value: key.switch().name }];
@@ -299,19 +390,27 @@ function ledgerKeyFields(key: xdr.LedgerKey): XdrField[] {
         { label: "Durability", value: decoded.durability },
         { label: "Storage key", value: decoded.key }
       );
-      break;
-    case "contractCode":
-      fields.push({ label: "WASM hash", value: decoded.hash });
-      break;
-    case "account":
-      fields.push({ label: "Account", value: decoded.account });
-      break;
-    case "trustline":
+    } else if (kind === "contractCode") {
+      fields.push({
+        label: "WASM hash",
+        value: key.contractCode().hash().toString("hex"),
+      });
+    } else if (kind === "account") {
+      fields.push({
+        label: "Account",
+        value: StrKey.encodeEd25519PublicKey(
+          key.account().accountId().ed25519()
+        ),
+      });
+    } else if (kind === "trustline") {
+      const trustline = key.trustLine();
       fields.push(
-        { label: "Account", value: decoded.account },
-        { label: "Asset", value: decoded.asset }
+        { label: "Account", value: accountIdToString(trustline.accountId()) },
+        { label: "Asset", value: trustlineAssetToString(trustline.asset()) }
       );
-      break;
+    }
+  } catch {
+    // Fall through to just the key type.
   }
 
   return fields;
@@ -350,6 +449,33 @@ function ledgerEntryFields(entry: xdr.LedgerEntry): XdrField[] {
       fields.push(
         { label: "Key hash", value: ttl.keyHash().toString("hex") },
         { label: "Live until ledger", value: String(ttl.liveUntilLedgerSeq()) }
+      );
+    } else if (kind === "account") {
+      const account = data.account();
+      const t = account.thresholds();
+      fields.push(
+        { label: "Account", value: accountIdToString(account.accountId()) },
+        {
+          label: "Balance",
+          value: `${formatAmount(account.balance().toString())} XLM`,
+        },
+        { label: "Sequence", value: account.seqNum().toString() },
+        {
+          label: "Thresholds",
+          value: `master ${t[0]}, low ${t[1]}, medium ${t[2]}, high ${t[3]}`,
+        }
+      );
+    } else if (kind === "trustline") {
+      const trustline = data.trustLine();
+      fields.push(
+        { label: "Account", value: accountIdToString(trustline.accountId()) },
+        { label: "Asset", value: trustlineAssetToString(trustline.asset()) },
+        {
+          label: "Balance",
+          value: formatAmount(trustline.balance().toString()),
+        },
+        { label: "Limit", value: formatAmount(trustline.limit().toString()) },
+        { label: "Flags", value: trustlineFlagsToString(trustline.flags()) }
       );
     }
   } catch {

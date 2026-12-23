@@ -21,6 +21,7 @@ import {
   parseContractWasmSpec,
   identifyXdr,
   decodeAnyXdr,
+  getResourceUsage,
   parseContractEvents,
   parseContractTypes,
   _setSpecSectionReaderForTesting,
@@ -544,6 +545,214 @@ describe("decodeAnyXdr (muxed source)", () => {
     expect(fields["Source account"]).toBe(
       `${mAddress} (base ${source.publicKey()}, id 1234)`
     );
+  });
+});
+
+describe("decodeAnyXdr (contract calls, preconditions and signatures)", () => {
+  const contract = "CDPUJYCTPGPEGS6MBXYLEWTYSGCPVKUHCURLF2ORT3RAVL5TF5JKIAI5";
+  const call = (fn: string) =>
+    Operation.invokeHostFunction({
+      func: xdr.HostFunction.hostFunctionTypeInvokeContract(
+        new xdr.InvokeContractArgs({
+          contractAddress: new Address(contract).toScAddress(),
+          functionName: fn,
+          args: [xdr.ScVal.scvU32(7)],
+        })
+      ),
+      auth: [],
+    });
+
+  it("lists every contract call by operation index, with the time bounds and signature count", () => {
+    const source = Keypair.random();
+    const tx = new TransactionBuilder(new Account(source.publicKey(), "42"), {
+      fee: "100",
+      networkPassphrase: Networks.TESTNET,
+    })
+      .addOperation(call("deposit"))
+      .addOperation(call("withdraw"))
+      .setTimebounds(1700000000, 1700003600)
+      .build();
+    tx.sign(source);
+
+    const fields = Object.fromEntries(
+      (decodeAnyXdr(tx.toXDR())?.fields ?? []).map((f) => [f.label, f.value])
+    );
+    expect(fields["Contract call (operation 0)"]).toBe(
+      `${contract}.deposit(7)`
+    );
+    expect(fields["Contract call (operation 1)"]).toBe(
+      `${contract}.withdraw(7)`
+    );
+    expect(fields["Preconditions"]).toBe("time 1700000000 to 1700003600");
+    expect(fields["Signatures"]).toBe("1");
+  });
+});
+
+describe("decodeAnyXdr (fee bump result)", () => {
+  it("shows the inner transaction's result code and operation results", () => {
+    const inner = new xdr.InnerTransactionResult({
+      feeCharged: xdr.Int64.fromString("100"),
+      result: xdr.InnerTransactionResultResult.txFailed([
+        xdr.OperationResult.opBadAuth(),
+      ]),
+      ext: new xdr.InnerTransactionResultExt(0),
+    });
+    const result = new xdr.TransactionResult({
+      feeCharged: xdr.Int64.fromString("300"),
+      result: xdr.TransactionResultResult.txFeeBumpInnerFailed(
+        new xdr.InnerTransactionResultPair({
+          transactionHash: Buffer.alloc(32, 1),
+          result: inner,
+        })
+      ),
+      ext: new xdr.TransactionResultExt(0),
+    });
+
+    const fields = Object.fromEntries(
+      (decodeAnyXdr(result.toXDR("base64"))?.fields ?? []).map((f) => [
+        f.label,
+        f.value,
+      ])
+    );
+    expect(fields["Result"]).toBe("txFeeBumpInnerFailed");
+    expect(fields["Inner result"]).toBe("txFailed");
+    expect(fields["Operation results"]).toBe("opBadAuth");
+  });
+});
+
+describe("decodeAnyXdr (account and trustline entries)", () => {
+  const holder = Keypair.random();
+  const issuer = Keypair.random();
+  const holderId = xdr.PublicKey.publicKeyTypeEd25519(
+    StrKey.decodeEd25519PublicKey(holder.publicKey())
+  );
+  const issuerId = xdr.PublicKey.publicKeyTypeEd25519(
+    StrKey.decodeEd25519PublicKey(issuer.publicKey())
+  );
+  const entry = (data: xdr.LedgerEntryData) =>
+    new xdr.LedgerEntry({
+      lastModifiedLedgerSeq: 9,
+      data,
+      ext: new xdr.LedgerEntryExt(0),
+    });
+  const fieldMap = (e: xdr.LedgerEntry) =>
+    Object.fromEntries(
+      (decodeAnyXdr(e.toXDR("base64"))?.fields ?? []).map((f) => [
+        f.label,
+        f.value,
+      ])
+    );
+  const usdc = xdr.TrustLineAsset.assetTypeCreditAlphanum4(
+    new xdr.AlphaNum4({ assetCode: Buffer.from("USDC"), issuer: issuerId })
+  );
+
+  it("shows account ID, balance, sequence and thresholds for an account entry", () => {
+    const e = entry(
+      xdr.LedgerEntryData.account(
+        new xdr.AccountEntry({
+          accountId: holderId,
+          balance: xdr.Int64.fromString("12345678901"),
+          seqNum: xdr.Int64.fromString("42"),
+          numSubEntries: 0,
+          inflationDest: null,
+          flags: 0,
+          homeDomain: "",
+          thresholds: Buffer.from([1, 2, 3, 4]),
+          signers: [],
+          ext: new xdr.AccountEntryExt(0),
+        })
+      )
+    );
+    expect(fieldMap(e)).toEqual({
+      "Entry type": "account",
+      "Last modified ledger": "9",
+      Account: holder.publicKey(),
+      Balance: "1234.5678901 XLM",
+      Sequence: "42",
+      Thresholds: "master 1, low 2, medium 3, high 4",
+    });
+  });
+
+  it("shows account, asset, balance, limit and flags for a trustline entry", () => {
+    const e = entry(
+      xdr.LedgerEntryData.trustline(
+        new xdr.TrustLineEntry({
+          accountId: holderId,
+          asset: usdc,
+          balance: xdr.Int64.fromString("5000000"),
+          limit: xdr.Int64.fromString("922337203685477580"),
+          flags: 1,
+          ext: new xdr.TrustLineEntryExt(0),
+        })
+      )
+    );
+    expect(fieldMap(e)).toEqual({
+      "Entry type": "trustline",
+      "Last modified ledger": "9",
+      Account: holder.publicKey(),
+      Asset: `USDC:${issuer.publicKey()}`,
+      Balance: "0.5",
+      Limit: "92233720368.547758",
+      Flags: "authorized",
+    });
+  });
+
+  it("shows the account and asset for a trustline key", () => {
+    const key = xdr.LedgerKey.trustline(
+      new xdr.LedgerKeyTrustLine({ accountId: holderId, asset: usdc })
+    );
+    const fields = Object.fromEntries(
+      (decodeAnyXdr(key.toXDR("base64"))?.fields ?? []).map((f) => [
+        f.label,
+        f.value,
+      ])
+    );
+    expect(fields).toEqual({
+      "Key type": "trustline",
+      Account: holder.publicKey(),
+      Asset: `USDC:${issuer.publicKey()}`,
+    });
+  });
+});
+
+describe("getResourceUsage (restored entries)", () => {
+  it("marks the read-write entries the transaction restored from the archive", () => {
+    const source = Keypair.random();
+    const code = (byte: number) =>
+      xdr.LedgerKey.contractCode(
+        new xdr.LedgerKeyContractCode({ hash: Buffer.alloc(32, byte) })
+      );
+    const data = new xdr.SorobanTransactionData({
+      ext: new xdr.SorobanTransactionDataExt(
+        1,
+        new xdr.SorobanResourcesExtV0({ archivedSorobanEntries: [1] })
+      ),
+      resources: new xdr.SorobanResources({
+        footprint: new xdr.LedgerFootprint({
+          readOnly: [code(1)],
+          readWrite: [code(2), code(3)],
+        }),
+        instructions: 1000,
+        diskReadBytes: 100,
+        writeBytes: 50,
+      }),
+      resourceFee: xdr.Int64.fromString("500"),
+    });
+    const envelope = new TransactionBuilder(
+      new Account(source.publicKey(), "42"),
+      { fee: "100", networkPassphrase: Networks.TESTNET }
+    )
+      .addOperation(Operation.bumpSequence({ bumpTo: "100" }))
+      .setSorobanData(data)
+      .setTimeout(30)
+      .build()
+      .toEnvelope();
+
+    expect(getResourceUsage(envelope)?.footprint).toEqual([
+      { access: "read", label: `code ${"01".repeat(32)}` },
+      { access: "write", label: `code ${"02".repeat(32)}` },
+      { access: "write", label: `code ${"03".repeat(32)}`, restored: true },
+    ]);
   });
 });
 

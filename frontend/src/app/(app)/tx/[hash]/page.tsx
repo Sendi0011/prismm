@@ -223,6 +223,9 @@ export default async function TxPage({ params }: Props) {
                   {entry.access === "write" ? "W" : "R"}
                 </span>
                 <span>{entry.label}</span>
+                {entry.restored && (
+                  <span className="shrink-0 text-prism-accent">restored</span>
+                )}
               </li>
             ))}
           </ul>

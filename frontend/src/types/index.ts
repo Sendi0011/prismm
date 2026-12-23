@@ -315,6 +315,8 @@ export interface FootprintEntry {
   access: "read" | "write";
   /** e.g. `CABC… — counter` for storage, or `code a1b2…` for a WASM hash. */
   label: string;
+  /** Set when the transaction restored this entry from the archive (protocol 23+). */
+  restored?: boolean;
 }
 
 export interface ResourceUsage {
