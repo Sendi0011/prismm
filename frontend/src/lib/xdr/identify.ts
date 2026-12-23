@@ -40,10 +40,16 @@ export interface XdrDecodeResult {
    */
   partial: boolean;
   /**
-   * Every candidate type that round-tripped identically, populated when more
-   * than one candidate matched so the UI can let the user switch between them.
+   * Set when the input arrived as hex rather than base64, so the result can
+   * say the blob was converted before decoding. Absent for plain base64.
    */
-  matchingTypes?: XdrTypeName[];
+  encoding?: "hex";
+  /**
+   * The whole decoded value as JSON (bigints and bytes rendered as strings),
+   * for the collapsible "Full structure" view. Absent when the value can't be
+   * serialized; the summary fields remain the primary view either way.
+   */
+  json?: string;
 }
 
 /**
@@ -68,14 +74,21 @@ function xdrCodec(name: XdrTypeName) {
 }
 
 /**
- * Return every candidate XDR type that round-trips `input` identically
- * (decode, re-encode, compare base64 bytes), in candidate priority order.
+ * The hex digits of an input, or null when it isn't hex: an optional `0x`
+ * prefix followed by an even number of hex digits. The even-length rule keeps
+ * half a byte from being silently dropped by Buffer's tolerant hex decoder.
  */
-export function identifyXdrMatches(input: string): XdrTypeName[] {
-  const base64 = normalizeBase64(input);
-  if (!base64) return [];
+function hexDigits(input: string): string | null {
+  const trimmed = /^0x/i.test(input) ? input.slice(2) : input;
+  return /^([0-9a-fA-F]{2})+$/.test(trimmed) ? trimmed : null;
+}
 
-  const matches: XdrTypeName[] = [];
+function hexToBase64(hex: string): string {
+  return Buffer.from(hex, "hex").toString("base64");
+}
+
+/** Which candidate type, if any, a base64 blob round-trips as. */
+function matchXdrType(base64: string): XdrTypeName | null {
   for (const name of CANDIDATE_XDR_TYPES) {
     try {
       if (xdrCodec(name).fromXDR(base64, "base64").toXDR("base64") === base64) {
@@ -99,6 +112,48 @@ export function identifyXdrMatches(input: string): XdrTypeName[] {
  */
 export function identifyXdr(input: string): XdrTypeName | null {
   return identifyXdrMatches(input)[0] ?? null;
+}
+
+/** An input reduced to the base64 the XDR machinery takes, plus how it arrived. */
+export interface NormalizedXdrInput {
+  base64: string;
+  encoding: "base64" | "hex";
+}
+
+/**
+ * Reduce a pasted blob to base64, converting hex when that's what it is.
+ *
+ * Base64 is tried first on purpose: plenty of short base64 strings are also
+ * even-length hex digits ("AAAA" being the common case), and for those the
+ * base64 reading is the one the user pasted. Hex conversion only happens when
+ * nothing decodes as base64.
+ */
+export function normalizeXdrInput(input: string): NormalizedXdrInput | null {
+  const stripped = normalizeBase64(input);
+  if (!stripped) return null;
+  if (matchXdrType(stripped)) return { base64: stripped, encoding: "base64" };
+
+  const hex = hexDigits(stripped);
+  if (hex) return { base64: hexToBase64(hex), encoding: "hex" };
+
+  // Not decodable either way; hand the base64 candidate back so callers keep
+  // reporting "not valid XDR" rather than a second, different error.
+  return { base64: stripped, encoding: "base64" };
+}
+
+/**
+ * Identify which XDR type a base64 blob actually is.
+ *
+ * XDR is not self-describing, so "it parsed" is a weak signal — plenty of blobs
+ * parse as several types, producing garbage for all but one. The round-trip
+ * check (decode, re-encode, compare bytes) is what makes this trustworthy: a
+ * type that consumed every byte and reproduces the input exactly is a real
+ * match, not a prefix that happened to parse. Hex input is accepted too,
+ * converted to base64 and matched the same way.
+ */
+export function identifyXdr(input: string): XdrTypeName | null {
+  const normalized = normalizeXdrInput(input);
+  return normalized ? matchXdrType(normalized.base64) : null;
 }
 
 function muxedAccountToAddress(account: xdr.MuxedAccount): string {
@@ -508,6 +563,109 @@ function specEntryFields(entry: xdr.ScSpecEntry): XdrField[] {
         value: fn.outputs().map(specTypeToString).join(", ") || "(none)",
       }
     );
+  } else if (kind === "scSpecEntryUdtStructV0") {
+    // The same field rendering parseContractTypes produces for the ABI panel,
+    // so a spec entry blob answers "what does this type contain?" on the spot.
+    const def = entry.udtStructV0();
+    fields.push(
+      { label: "Struct", value: def.name().toString() },
+      {
+        label: "Fields",
+        value:
+          def
+            .fields()
+            .map(
+              (field) =>
+                `${field.name().toString()}: ${specTypeToString(field.type())}`
+            )
+            .join(", ") || "(none)",
+      }
+    );
+  } else if (kind === "scSpecEntryUdtUnionV0") {
+    const def = entry.udtUnionV0();
+    const cases = def.cases().map((unionCase) =>
+      unionCase.switch().name === "scSpecUdtUnionCaseTupleV0"
+        ? {
+            name: unionCase.tupleCase().name().toString(),
+            types: unionCase.tupleCase().type().map(specTypeToString),
+          }
+        : { name: unionCase.voidCase().name().toString(), types: [] as string[] }
+    );
+    fields.push(
+      { label: "Union", value: def.name().toString() },
+      {
+        label: "Cases",
+        value:
+          cases
+            .map((c) =>
+              c.types.length ? `${c.name}(${c.types.join(", ")})` : c.name
+            )
+            .join(", ") || "(none)",
+      }
+    );
+  } else if (kind === "scSpecEntryUdtEnumV0") {
+    const def = entry.udtEnumV0();
+    fields.push(
+      { label: "Enum", value: def.name().toString() },
+      {
+        label: "Cases",
+        value:
+          def
+            .cases()
+            .map((enumCase) => `${enumCase.name().toString()} = ${enumCase.value()}`)
+            .join(", ") || "(none)",
+      }
+    );
+  } else if (kind === "scSpecEntryUdtErrorEnumV0") {
+    const def = entry.udtErrorEnumV0();
+    fields.push(
+      { label: "Error enum", value: def.name().toString() },
+      {
+        label: "Cases",
+        value:
+          def
+            .cases()
+            .map(
+              (errorCase) => `${errorCase.name().toString()} = ${errorCase.value()}`
+            )
+            .join(", ") || "(none)",
+      }
+    );
+  } else if (kind === "scSpecEntryEventV0") {
+    // Mirrors parseContractEvents: fixed leading topics plus each parameter
+    // with its type and where it rides (topic list or data payload).
+    const event = entry.eventV0();
+    fields.push(
+      { label: "Event", value: event.name().toString() },
+      {
+        label: "Prefix topics",
+        value:
+          event
+            .prefixTopics()
+            .map((topic) => topic.toString())
+            .join(", ") || "(none)",
+      },
+      {
+        label: "Parameters",
+        value:
+          event
+            .params()
+            .map((param) => {
+              const location =
+                param.location().name === "scSpecEventParamLocationTopicList"
+                  ? "topic"
+                  : "data";
+              return `${param.name().toString()}: ${specTypeToString(param.type())} (${location})`;
+            })
+            .join(", ") || "(none)",
+      },
+      {
+        label: "Data format",
+        value:
+          event.dataFormat().name.replace(/^scSpecEventDataFormat/, "") ||
+          "(none)",
+      }
+    );
   }
   return fields;
 }
@@ -587,87 +745,163 @@ function scValFields(value: xdr.ScVal): XdrField[] {
   ];
 }
 
-function summarize(type: XdrTypeName, base64: string): XdrField[] {
+/** Nesting bound for the full-structure JSON, so a hostile blob can't recurse without end. */
+const MAX_JSON_DEPTH = 64;
+
+/**
+ * Render any piece of a decoded XDR value as JSON-safe data: bigints and
+ * bytes become strings, js-xdr unions become `{ armName: value }`, enums
+ * become their arm name, and Maps become plain objects. Nothing here throws;
+ * a piece that can't be rendered shows up as its String() instead.
+ */
+function jsonSafeXdr(value: unknown, depth: number): unknown {
+  if (depth > MAX_JSON_DEPTH) return "(too deeply nested)";
+  if (value === null || value === undefined) return null;
+  const kind = typeof value;
+  if (kind === "bigint") return value.toString();
+  if (kind === "string" || kind === "number" || kind === "boolean") return value;
+  if (value instanceof Uint8Array) return Buffer.from(value).toString("hex");
+  if (Array.isArray(value)) return value.map((v) => jsonSafeXdr(v, depth + 1));
+  if (value instanceof Map) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of value) {
+      out[String(jsonSafeXdr(k, depth + 1))] = jsonSafeXdr(v, depth + 1);
+    }
+    return out;
+  }
+  if (kind !== "object") return String(value);
+
+  const record = value as Record<string, unknown>;
+
+  // js-xdr enum (a switch value): render its arm name; the numeric
+  // discriminant adds nothing a reader of the JSON wants.
+  if (
+    typeof record.name === "string" &&
+    typeof record.value === "number" &&
+    typeof record.switch !== "function"
+  ) {
+    return record.name;
+  }
+
+  // js-xdr union: the arm name keys the arm's own value, so an envelope reads
+  // as { envelopeTypeTx: { tx: …, signatures: … } } and every arm is visible.
+  if (typeof record.switch === "function") {
+    let arm = "unknown";
+    try {
+      const sw = (record.switch as () => unknown)();
+      arm =
+        sw && typeof sw === "object" && typeof (sw as { name?: unknown }).name === "string"
+          ? (sw as { name: string }).name
+          : String(sw);
+    } catch {
+      // Fall through with the neutral arm name.
+    }
+    let inner: unknown;
+    try {
+      inner = (record.value as () => unknown)();
+    } catch {
+      inner = null;
+    }
+    return { [arm]: jsonSafeXdr(inner, depth + 1) };
+  }
+
+  if (typeof record.toJSON === "function") {
+    try {
+      return jsonSafeXdr(
+        (record.toJSON as () => unknown)(),
+        depth + 1
+      );
+    } catch {
+      // Fall through to the raw-property walk below.
+    }
+  }
+
+  // Last resort: strip js-xdr's leading underscores and skip its methods, so
+  // internal holders like a Hyper's _value still surface as readable data.
+  const out: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(record)) {
+    if (typeof entry === "function") continue;
+    out[key.replace(/^_/, "")] = jsonSafeXdr(entry, depth + 1);
+  }
+  return Object.keys(out).length ? out : String(value);
+}
+
+/** The whole decoded value as pretty-printed JSON, or undefined when it can't be rendered. */
+function xdrToJson(value: unknown): string | undefined {
+  try {
+    return JSON.stringify(jsonSafeXdr(value, 0), null, 2) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function summarize(type: XdrTypeName, decoded: unknown): XdrField[] {
   switch (type) {
     case "TransactionEnvelope":
-      return transactionEnvelopeFields(
-        xdr.TransactionEnvelope.fromXDR(base64, "base64")
-      );
+      return transactionEnvelopeFields(decoded as xdr.TransactionEnvelope);
     case "TransactionResult":
-      return transactionResultFields(
-        xdr.TransactionResult.fromXDR(base64, "base64")
-      );
+      return transactionResultFields(decoded as xdr.TransactionResult);
     case "TransactionMeta":
-      return transactionMetaFields(
-        xdr.TransactionMeta.fromXDR(base64, "base64")
-      );
+      return transactionMetaFields(decoded as xdr.TransactionMeta);
     case "LedgerEntry":
-      return ledgerEntryFields(xdr.LedgerEntry.fromXDR(base64, "base64"));
+      return ledgerEntryFields(decoded as xdr.LedgerEntry);
     case "LedgerKey":
-      return ledgerKeyFields(xdr.LedgerKey.fromXDR(base64, "base64"));
+      return ledgerKeyFields(decoded as xdr.LedgerKey);
     case "ScSpecEntry":
-      return specEntryFields(xdr.ScSpecEntry.fromXDR(base64, "base64"));
+      return specEntryFields(decoded as xdr.ScSpecEntry);
     case "SorobanAuthorizationEntry":
       return authorizationEntryFields(
-        xdr.SorobanAuthorizationEntry.fromXDR(base64, "base64")
+        decoded as xdr.SorobanAuthorizationEntry
       );
     case "SorobanTransactionData":
-      return transactionDataFields(
-        xdr.SorobanTransactionData.fromXDR(base64, "base64")
-      );
+      return transactionDataFields(decoded as xdr.SorobanTransactionData);
     case "ContractEvent":
-      return contractEventFields(xdr.ContractEvent.fromXDR(base64, "base64"));
+      return contractEventFields(decoded as xdr.ContractEvent);
     case "DiagnosticEvent":
-      return diagnosticEventFields(
-        xdr.DiagnosticEvent.fromXDR(base64, "base64")
-      );
+      return diagnosticEventFields(decoded as xdr.DiagnosticEvent);
     case "ScVal":
-      return scValFields(xdr.ScVal.fromXDR(base64, "base64"));
+      return scValFields(decoded as xdr.ScVal);
   }
 }
 
 /**
- * Decode an arbitrary base64 XDR blob into a labelled, human-readable summary.
- *
- * When `chosenType` is omitted, Prism tries every candidate type and picks the
- * first that round-trips byte-for-byte. When `chosenType` is given, Prism
- * decodes explicitly as that type (even if another candidate would have won
- * auto-detection, or if the blob doesn't round-trip cleanly). Returns null
- * when the input cannot be parsed as the chosen or any recognized type.
+ * Decode an arbitrary base64 or hex XDR blob into a labelled, human-readable
+ * summary. Returns null when the input isn't valid XDR of any type Prism
+ * understands.
  *
  * This is deliberately a summary of the fields that matter when debugging a
- * Soroban transaction, not an exhaustive dump of every XDR field.
+ * Soroban transaction, not an exhaustive dump of every XDR field — the full
+ * structure rides along separately as JSON, for the fields the summary
+ * doesn't hand-pick.
  */
-export function decodeAnyXdr(
-  input: string,
-  chosenType?: XdrTypeName
-): XdrDecodeResult | null {
-  const base64 = normalizeBase64(input);
-  if (!base64) return null;
+export function decodeAnyXdr(input: string): XdrDecodeResult | null {
+  const normalized = normalizeXdrInput(input);
+  if (!normalized) return null;
 
-  const matches = identifyXdrMatches(base64);
-  const type = chosenType ?? matches[0] ?? null;
+  const type = matchXdrType(normalized.base64);
   if (!type) return null;
 
-  if (chosenType) {
-    try {
-      xdrCodec(chosenType).fromXDR(base64, "base64");
-    } catch {
-      return null;
-    }
-  }
-
-  const matchingTypes = matches.length > 1 ? { matchingTypes: matches } : {};
   try {
+    const decoded = (
+      xdr[type] as unknown as {
+        fromXDR(data: string, format: "base64"): unknown;
+      }
+    ).fromXDR(normalized.base64, "base64");
     return {
       type,
-      fields: summarize(type, base64),
+      fields: summarize(type, decoded),
       partial: false,
-      ...matchingTypes,
+      ...(normalized.encoding === "hex" ? { encoding: "hex" as const } : {}),
+      json: xdrToJson(decoded),
     };
   } catch {
     // The type parsed, but a field accessor didn't behave as expected.
     // Report the type we're confident about, flagged so the page can say so.
-    return { type, fields: [], partial: true, ...matchingTypes };
+    return {
+      type,
+      fields: [],
+      partial: true,
+      json: undefined,
+    };
   }
 }

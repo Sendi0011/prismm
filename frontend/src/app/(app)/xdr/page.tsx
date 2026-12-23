@@ -7,7 +7,7 @@ import { isXdrTypeName, type XdrTypeName } from "@/lib/xdr-types";
 export const metadata: Metadata = {
   title: "XDR Decoder | Prism",
   description:
-    "Decode raw base64 Stellar/Soroban XDR — transaction envelopes, results, meta, ledger entries and keys, contract spec entries, and ScVals.",
+    "Decode raw Stellar/Soroban XDR — base64 or hex — transaction envelopes, results, meta, ledger entries and keys, contract spec entries, and ScVals. Encode values back to ScVal base64.",
 };
 
 interface Props {
@@ -30,11 +30,13 @@ export default async function XdrPage({ searchParams }: Props) {
     <div>
       <h1 className="text-2xl font-bold mb-1">XDR Decoder</h1>
       <p className="text-prism-muted text-sm mb-6 max-w-2xl">
-        Paste any base64 XDR blob — a transaction envelope from Horizon, a
-        result or meta field, a ledger entry or key, a contract spec entry, or a
-        bare ScVal. XDR carries no type tag, so Prism identifies the type by
-        decoding and re-encoding each candidate, or you can pick a type
-        explicitly.
+        Paste any base64 or hex XDR blob — a transaction envelope from Horizon,
+        a result or meta field, a ledger entry or key, a contract spec entry, or
+        a bare ScVal. XDR carries no type tag, so Prism identifies the type by
+        decoding and re-encoding each candidate and keeping the one that
+        reproduces your input exactly; hex is converted to base64 first and
+        noted in the result. The encoder below runs the other way, turning a
+        spec type and a value into the ScVal&apos;s base64 XDR.
       </p>
       <XdrDecoder
         initialInput={input}

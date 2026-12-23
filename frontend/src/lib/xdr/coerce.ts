@@ -1,4 +1,4 @@
-import { StrKey, xdr, nativeToScVal } from "@stellar/stellar-sdk";
+import { Address, StrKey, xdr, nativeToScVal } from "@stellar/stellar-sdk";
 import type { ParsedTypeDef } from "./spec";
 
 /** Split a type's argument list on top-level commas, respecting nesting. */
@@ -459,4 +459,56 @@ function coerceUdtInput(
     );
   }
   return nativeToScVal(entries);
+}
+
+/** The base64 XDR an encode round-trip produces, for /xdr's encode mode. */
+export interface EncodedScValResult {
+  /** Base64 of the coerced ScVal itself. */
+  scValXdr: string;
+  /**
+   * Base64 of the contract-data LedgerKey for the same value — the blob
+   * getLedgerEntries wants — present only when a contract ID was supplied.
+   */
+  ledgerKeyXdr?: string;
+}
+
+/** The two contract-data durabilities, as the LedgerKey constructor wants them. */
+const CONTRACT_DATA_DURABILITY = {
+  persistent: () => xdr.ContractDataDurability.persistent(),
+  temporary: () => xdr.ContractDataDurability.temporary(),
+} as const;
+
+/**
+ * Encode a plain-text value as ScVal XDR for a given spec type, the inverse
+ * of the decoder's job: coerce through the same path the invoke tool uses
+ * (so Vec<U32> takes [1,2] and contract-defined types work when their
+ * definitions are passed), then serialize to base64. A contract ID and
+ * durability additionally produce the contract-data LedgerKey, which is the
+ * shape getLedgerEntries and similar tooling take.
+ */
+export function encodeScVal(
+  raw: string,
+  specType: string,
+  options: {
+    contractId?: string;
+    durability?: "persistent" | "temporary";
+    /** Contract-defined type definitions, as for coerceArgInput. */
+    types?: ParsedTypeDef[];
+  } = {}
+): EncodedScValResult {
+  const scVal = coerceArgInput(raw, specType, options.types ?? []);
+  const result: EncodedScValResult = { scValXdr: scVal.toXDR("base64") };
+
+  if (options.contractId) {
+    const durability = options.durability ?? "persistent";
+    const key = xdr.LedgerKey.contractData(
+      new xdr.LedgerKeyContractData({
+        contract: new Address(options.contractId).toScAddress(),
+        key: scVal,
+        durability: CONTRACT_DATA_DURABILITY[durability](),
+      })
+    );
+    result.ledgerKeyXdr = key.toXDR("base64");
+  }
+  return result;
 }

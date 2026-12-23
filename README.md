@@ -40,7 +40,7 @@ When a developer deploys a Soroban contract, they need to inspect its storage st
 
 - In-browser contract invocation (call any contract function directly from Prism)
 - ABI/interface display for verified contracts
-- XDR decoder for raw transaction data at `/xdr` — paste any base64 blob and Prism identifies the type (transaction envelope, result, meta, ledger entry/key, contract spec entry, or ScVal) before decoding it
+- XDR decoder for raw transaction data at `/xdr` — paste any base64 or hex blob and Prism identifies the type (transaction envelope, result, meta, ledger entry/key, contract spec entry, or ScVal) before decoding it, shows a collapsible full-structure JSON view alongside the summary, and encodes values back to ScVal base64 (including the contract-data LedgerKey for a given contract and durability)
 
 ---
 
